@@ -70,12 +70,35 @@ fn component_or(name: &str, fallback_id: &str) -> String {
 ///
 /// Invariant: the three components are single path components, never empty unless the song's
 /// ID was empty too, and never start with a dot.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Two places that differ only in letter case are equal and hash alike (F7); each keeps the case it
+/// was made with for its paths.
+#[derive(Debug, Clone)]
 pub struct Place {
     root: PathBuf,
     artist: String,
     album: String,
     stem: String,
+}
+
+impl PartialEq for Place {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.artist.to_lowercase() == other.artist.to_lowercase()
+            && self.album.to_lowercase() == other.album.to_lowercase()
+            && self.stem.to_lowercase() == other.stem.to_lowercase()
+    }
+}
+
+impl Eq for Place {}
+
+impl std::hash::Hash for Place {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.root.hash(state);
+        self.artist.to_lowercase().hash(state);
+        self.album.to_lowercase().hash(state);
+        self.stem.to_lowercase().hash(state);
+    }
 }
 
 impl Place {
@@ -303,6 +326,36 @@ mod tests {
         );
         assert_eq!(place.dir(), PathBuf::from("/m/AA/Al"));
         assert_eq!(place.stem(), "WhyNot");
+    }
+
+    #[test]
+    fn places_that_differ_only_in_case_are_one_place_but_keep_their_own_paths() {
+        let library = lib(Path::new("/m"));
+        let mixed = Place::new(
+            &library,
+            "Miles Davis",
+            Some("Kind of Blue"),
+            "So What",
+            "id",
+        );
+        let lower = Place::new(
+            &library,
+            "miles davis",
+            Some("kind of blue"),
+            "so what",
+            "id",
+        );
+        assert_eq!(mixed, lower);
+        let keyed: std::collections::HashSet<Place> = [mixed.clone(), lower.clone()].into();
+        assert_eq!(keyed.len(), 1);
+        assert_eq!(
+            mixed.path(Format::Opus),
+            PathBuf::from("/m/Miles Davis/Kind of Blue/So What.opus")
+        );
+        assert_eq!(
+            lower.path(Format::Opus),
+            PathBuf::from("/m/miles davis/kind of blue/so what.opus")
+        );
     }
 
     #[test]

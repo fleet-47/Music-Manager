@@ -1,42 +1,49 @@
 //! Shared types for `sdl`: the wanted song, match outcome, library layout and playlist model,
-//! libraries, review list, presets, task events, config and state files.
+//! libraries, presets, task events and config.
 //! Library crates depend on this crate only, never on each other (`sdl-devices` also on
 //! `sdl-library`).
 
+pub mod command;
 pub mod config;
+pub mod destination;
 pub mod device;
 pub mod event;
 pub mod format;
+pub mod handle;
 pub mod landing;
 pub mod library;
 pub mod matching;
-pub mod pending;
+pub mod pipeline;
 pub mod place;
 pub mod playlist;
 pub mod preset;
 pub mod process;
-pub mod review;
-pub mod run;
+pub mod snapshot;
 pub mod song;
-pub mod state;
 mod storage;
 pub mod words;
 
+pub use command::{Command, DestinationAnswer, ImportChoice, Offer};
 pub use config::{Config, ConfigError};
-pub use device::{ConvertChoice, Device, DeviceChoice, Direction, Selection};
+pub use destination::{Destination, DestinationChoice, DestinationId, DestinationKind};
+pub use device::{Device, Selection};
 pub use event::{
-    Attention, AttentionKind, Counts, ErrorInfo, Event, EventKind, EventReceiver, EventSender,
-    LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, PlanSummary, SignInState, TaskId, TaskState,
-    channel,
+    ErrorInfo, Event, EventKind, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, PlanSummary,
+    SignInState,
 };
 pub use format::Format;
+pub use handle::{PipelineHandle, ScreenHandle, connect};
 pub use library::{Library, LibraryId, NewLibraryError};
 pub use matching::{Candidate, MatchOutcome};
-pub use pending::{EnrichmentCounts, PendingEnrichment, PendingSong};
+pub use pipeline::{
+    Attention, AttentionKind, Claimed, DownloadOutcome, GenreOutcome, HeldSong, Listing,
+    ListingEntry, ReviewChoice, Route, SongId, Source, SourceId, SourceKind, Stage,
+};
 pub use place::{Place, library_files};
 pub use playlist::Playlist;
 pub use preset::{Preset, Quality};
-pub use review::{HeldSong, ReviewList};
+pub use snapshot::{
+    DestinationLine, DestinationsCard, InstallOutcome, LibraryCard, LibraryGenres, LibrarySummary,
+    Snapshot, SourceCounts, SourceLine, SourcesCard, Tool, ToolsStatus,
+};
 pub use song::{SongSource, WantedSong};
-pub use state::{LastRun, Never, RunOutcome, State};
-pub use storage::StoreError;

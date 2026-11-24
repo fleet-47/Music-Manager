@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 sdl-core.workspace = true
-sdl-tasks.workspace = true
 sdl-form.workspace = true
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 crossterm = { workspace = true, features = ["event-stream", "bracketed-paste"] }
@@ -16,6 +15,7 @@ tui-popup.workspace = true
 tui-scrollview.workspace = true
 tui-scrollbar.workspace = true
 tachyonfx.workspace = true
+tui-big-text.workspace = true
 open.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "signal", "sync", "time"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

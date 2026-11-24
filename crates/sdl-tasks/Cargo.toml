@@ -11,6 +11,7 @@ sdl-spotify.workspace = true
 sdl-youtube.workspace = true
 sdl-library.workspace = true
 sdl-devices.workspace = true
+sdl-store.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }

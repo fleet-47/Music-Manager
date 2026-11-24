@@ -1,0 +1,18 @@
+[package]
+name = "sdl-store"
+description = "The store: one SQLite file holding every song's state, sources and destinations"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sdl-core.workspace = true
+rusqlite.workspace = true
+rusqlite_migration.workspace = true
+uuid.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

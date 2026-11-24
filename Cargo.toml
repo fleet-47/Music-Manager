@@ -15,6 +15,7 @@ sdl-library = { path = "crates/sdl-library" }
 sdl-devices = { path = "crates/sdl-devices" }
 sdl-tasks = { path = "crates/sdl-tasks" }
 sdl-form = { path = "crates/sdl-form" }
+sdl-store = { path = "crates/sdl-store" }
 
 rspotify = "0.16.1"
 innertube-rs = "0.12.0"
@@ -54,3 +55,7 @@ tui-scrollbar = { version = "0.2.8", features = ["crossterm"] }
 nucleo-matcher = "0.3.1"
 ratatui-explorer = "0.3.0"
 tachyonfx = { version = "0.25.2", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
+uuid = { version = "1", features = ["v4"] }
+tui-big-text = "0.8"
