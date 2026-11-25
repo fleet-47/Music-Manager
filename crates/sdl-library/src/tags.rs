@@ -1,190 +1,22 @@
-//! Genre, totals and tags (F6): one `lofty` write of the song's own tags to the temp file before
-//! it lands, the `MusicBrainz` lookup, and adding what it found to the file in the library.
+//! Tags (F6): one `lofty` write of the song's own tags and ID to the temp file before it lands,
+//! and reading what reconcile needs from a file.
 
-use std::collections::HashMap;
-use std::io::{Cursor, Seek as _};
-use std::net::SocketAddr;
+use std::io::Cursor;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile as _, TaggedFileExt};
+use lofty::config::{ParseOptions, WriteOptions};
+use lofty::file::{AudioFile as _, FileType, TaggedFileExt};
+use lofty::id3::v2::Id3v2Tag;
+use lofty::io::FileLike;
+use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
+use lofty::mpeg::MpegFile;
+use lofty::ogg::{OpusFile, tag::VorbisComments};
 use lofty::picture::{Picture, PictureType};
-use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
-use musicbrainz_rs::api_bindium::ApiClient;
-use musicbrainz_rs::api_bindium::ureq::config::Config;
-use musicbrainz_rs::api_bindium::ureq::http::Uri;
-use musicbrainz_rs::api_bindium::ureq::unversioned::resolver::{
-    DefaultResolver, ResolvedSocketAddrs, Resolver,
-};
-use musicbrainz_rs::api_bindium::ureq::unversioned::transport::{DefaultConnector, NextTimeout};
-use musicbrainz_rs::api_bindium::ureq::{self, Agent};
-use musicbrainz_rs::client::MusicBrainzClient;
-use musicbrainz_rs::entity::genre::Genre;
-use musicbrainz_rs::entity::recording::{Recording, RecordingSearchQuery};
-use musicbrainz_rs::entity::release::Release;
-use musicbrainz_rs::prelude::*;
-use sdl_core::landing::write_atomic;
-use sdl_core::{Library, Place, WantedSong};
-use tokio::sync::OnceCell;
+use sdl_core::{Library, Place, SongId, WantedSong};
 
 use crate::LibraryError;
-
-/// Extra tag data from `MusicBrainz`. A missing value stays `None` and leaves its tag empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Enrichment {
-    /// Genre.
-    pub genre: Option<String>,
-    /// Total tracks on the song's disc.
-    pub track_total: Option<u32>,
-    /// Number of discs on the release.
-    pub disc_total: Option<u32>,
-}
-
-/// What one release lookup yields: the disc total and the release group's top genre.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct ReleaseInfo {
-    disc_total: Option<u32>,
-    group_genre: Option<String>,
-}
-
-/// Release lookups by release ID, cached for one run: one lookup per release ID, even when
-/// several songs of the same album are looked up at once.
-#[derive(Debug, Default)]
-pub struct ReleaseCache {
-    releases: Mutex<HashMap<String, Arc<OnceCell<ReleaseInfo>>>>,
-}
-
-impl ReleaseCache {
-    /// The cell for `release_id`; the first caller to initialise it makes the one lookup.
-    fn cell(&self, release_id: &str) -> Arc<OnceCell<ReleaseInfo>> {
-        let mut map = self.releases.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(map.entry(release_id.to_owned()).or_default())
-    }
-}
-
-/// Look up genre and totals by ISRC. Uses one process-wide `MusicBrainzClient` with a generic
-/// User-Agent ([`USER_AGENT`]), so its `rate_limit` limiter is shared by every concurrent song.
-///
-/// `MusicBrainz` calls per song with an ISRC: one recording search (`isrc:<code>`), one recording
-/// lookup (`inc=genres+artists+releases+media`; the response carries the genres of the recording
-/// and of its artists), and one release lookup per release ID per run (`inc=genres+release-groups+media`,
-/// through `cache`), which gives the disc total and the release group's genres. `musicbrainz_rs`
-/// 0.14 has no `release-groups` include on a recording lookup, so the release group's genre comes
-/// from that release lookup instead.
-///
-/// Genre: the recording's top genre, else its release group's, else its first artist's. Track
-/// total: the track count of the medium whose position is the song's disc number, on the release
-/// whose title matches the album. Missing data stays `None`.
-///
-/// # Errors
-/// The recording search or lookup failed; the pipeline treats this as empty data. A failed
-/// release lookup is not an error: the recording's genre and the track total are still returned.
-pub async fn lookup(song: &WantedSong, cache: &ReleaseCache) -> Result<Enrichment, LibraryError> {
-    let Some(isrc) = song.isrc.as_deref() else {
-        return Ok(Enrichment::default());
-    };
-    let client = mb_client();
-    let query = RecordingSearchQuery::query_builder().isrc(isrc).build();
-    let found = Recording::search(query)
-        .execute_with_client_async(client)
-        .await
-        .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
-    let Some(first) = found.entities.first() else {
-        return Ok(Enrichment::default());
-    };
-    let recording = Recording::fetch()
-        .id(&first.id)
-        .with_genres()
-        .with_artists()
-        .with_releases()
-        .with_medias()
-        .execute_with_client_async(client)
-        .await
-        .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
-    let matched = matching_release(&recording, song);
-    let release = match matched {
-        Some((release, _)) => {
-            let cell = cache.cell(&release.id);
-            // A failed release lookup loses only what comes from the release (disc total and
-            // the release group's genre); the recording's own genre and the track total stay.
-            cell.get_or_try_init(|| release_info(&release.id))
-                .await
-                .ok()
-                .cloned()
-        }
-        None => None,
-    };
-    let artist_genres = recording
-        .artist_credit
-        .iter()
-        .flatten()
-        .next()
-        .and_then(|credit| credit.artist.genres.as_deref());
-    let genre = top_genre(recording.genres.as_deref())
-        .or_else(|| release.as_ref().and_then(|r| r.group_genre.clone()))
-        .or_else(|| top_genre(artist_genres));
-    Ok(Enrichment {
-        genre,
-        track_total: matched.map(|(_, total)| total),
-        disc_total: release.and_then(|r| r.disc_total),
-    })
-}
-
-/// The one release lookup for a release ID: medium count and the release group's top genre.
-async fn release_info(release_id: &str) -> Result<ReleaseInfo, LibraryError> {
-    let release = Release::fetch()
-        .id(release_id)
-        .with_genres()
-        .with_release_groups()
-        .with_media()
-        .execute_with_client_async(mb_client())
-        .await
-        .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
-    Ok(ReleaseInfo {
-        disc_total: release
-            .media
-            .as_ref()
-            .and_then(|media| u32::try_from(media.len()).ok()),
-        group_genre: release
-            .release_group
-            .as_ref()
-            .and_then(|group| top_genre(group.genres.as_deref())),
-    })
-}
-
-/// The genre with the highest vote count; the first of equals.
-fn top_genre(genres: Option<&[Genre]>) -> Option<String> {
-    let mut best: Option<&Genre> = None;
-    for genre in genres.unwrap_or_default() {
-        if best.is_none_or(|b| genre.count.unwrap_or(0) > b.count.unwrap_or(0)) {
-            best = Some(genre);
-        }
-    }
-    best.map(|genre| genre.name.clone())
-}
-
-/// The first release whose title matches the album and that has a medium at the song's disc
-/// number, with that medium's track count.
-fn matching_release<'a>(recording: &'a Recording, song: &WantedSong) -> Option<(&'a Release, u32)> {
-    let album = song.album.as_deref()?;
-    let disc = song.disc_number.unwrap_or(1);
-    recording
-        .releases
-        .iter()
-        .flatten()
-        .filter(|release| release.title.eq_ignore_ascii_case(album))
-        .find_map(|release| {
-            let medium = release
-                .media
-                .iter()
-                .flatten()
-                .find(|medium| medium.position == Some(disc))?;
-            Some((release, medium.track_count))
-        })
-}
 
 /// How long a cover download may take, from connecting to the last byte (F6).
 const COVER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -222,7 +54,7 @@ async fn fetch_cover(url: &str) -> Result<Picture, Box<dyn std::error::Error + S
 ///
 /// # Errors
 /// The file cannot be read or written.
-pub async fn write_tags(file: &Path, song: &WantedSong) -> Result<Cover, LibraryError> {
+pub async fn tag(file: &Path, song: &WantedSong, id: &SongId) -> Result<Cover, LibraryError> {
     let picture = match &song.cover_url {
         Some(url) => fetch_cover(url).await.ok(),
         None => None,
@@ -247,112 +79,130 @@ pub async fn write_tags(file: &Path, song: &WantedSong) -> Result<Cover, Library
     } else {
         Cover::Missing
     };
-    tag.save_to_path(file, WriteOptions::default())
+    let tag = tag.clone();
+    let file_type = tagged.file_type();
+    let mut target = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
         .map_err(|e| tag_err(e.to_string()))?;
+    save_with_id(tag, file_type, id, &mut target).map_err(tag_err)?;
     Ok(cover)
 }
 
-/// Whether a song's `file` has a genre tag (F6: a song with one is not missing anything the
-/// enrichment queue is for). Blocking.
+/// What a file says about its song (F6).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileTags {
+    /// The song's ID, when `sdl` tagged the file.
+    pub song_id: Option<SongId>,
+    /// Title.
+    pub title: Option<String>,
+    /// Artists, in the file's order.
+    pub artists: Vec<String>,
+    /// Album.
+    pub album: Option<String>,
+    /// Whether the file has a genre.
+    pub has_genre: bool,
+}
+
+/// Read a file's song ID, title, artists, album and whether it has a genre.
 ///
 /// # Errors
 /// The file cannot be read.
-pub fn has_genre(file: &Path) -> Result<bool, LibraryError> {
-    let tagged = lofty::read_from_path(file).map_err(|e| LibraryError::Tag {
-        path: file.to_path_buf(),
-        message: e.to_string(),
-    })?;
-    Ok(tagged
-        .primary_tag()
-        .and_then(Accessor::genre)
-        .is_some_and(|genre| !genre.trim().is_empty()))
-}
-
-/// Add genre, track total and disc total to a song's `file` in the library (F6). The file is
-/// read into memory, tagged there and written back whole ([`write_atomic`]), so a crash leaves
-/// the old file or the new one. Every other tag, the cover and the audio stay as they are; a
-/// value `enrichment` does not have leaves its tag as it is, and with none the file is not
-/// touched. Blocking: call it from a blocking thread.
-///
-/// # Errors
-/// The file cannot be read, tagged or written.
-pub fn add_enrichment(file: &Path, enrichment: &Enrichment) -> Result<(), LibraryError> {
-    if *enrichment == Enrichment::default() {
-        return Ok(());
-    }
+pub fn read(file: &Path) -> Result<FileTags, LibraryError> {
     let tag_err = |message: String| LibraryError::Tag {
         path: file.to_path_buf(),
         message,
     };
-    let mut bytes = Cursor::new(std::fs::read(file).map_err(|e| tag_err(e.to_string()))?);
-    let mut tagged = Probe::new(&mut bytes)
-        .guess_file_type()
-        .map_err(|e| tag_err(e.to_string()))?
-        .read()
-        .map_err(|e| tag_err(e.to_string()))?;
-    let tag = tagged
-        .primary_tag_mut()
-        .ok_or_else(|| tag_err("no tag to add to".to_owned()))?;
-    if let Some(genre) = &enrichment.genre {
-        tag.set_genre(genre.clone());
-    }
-    if let Some(n) = enrichment.track_total {
-        tag.set_track_total(n);
-    }
-    if let Some(n) = enrichment.disc_total {
-        tag.set_disk_total(n);
-    }
-    bytes.rewind().map_err(|e| tag_err(e.to_string()))?;
-    tagged
-        .save_to(&mut bytes, WriteOptions::default())
-        .map_err(|e| tag_err(e.to_string()))?;
-    write_atomic(file, bytes.get_ref()).map_err(|e| tag_err(e.to_string()))
-}
-
-/// What every `MusicBrainz` request says it comes from: the app, its version and where its
-/// maintainer can be reached, as `MusicBrainz` requires (F6).
-const USER_AGENT: &str = concat!(
-    "sdl/",
-    env!("CARGO_PKG_VERSION"),
-    " ( https://github.com/fleet-47/Music-Manager )"
-);
-
-/// The one process-wide client: the rate limiter lives inside it. Its agent tries a host's IPv4
-/// addresses before its IPv6 ones ([`Ipv4First`]).
-fn mb_client() -> &'static MusicBrainzClient {
-    static CLIENT: OnceLock<MusicBrainzClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let config = Config::builder().user_agent(USER_AGENT).build();
-        let agent = Agent::with_parts(config, DefaultConnector::default(), Ipv4First::default());
-        MusicBrainzClient::builder()
-            .api_client(ApiClient::builder().agent(agent).build())
-            .build()
+    let tagged = lofty::read_from_path(file).map_err(|e| tag_err(e.to_string()))?;
+    let song_id = native_song_id(file, tagged.file_type()).map_err(tag_err)?;
+    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
+        return Ok(FileTags {
+            song_id,
+            ..FileTags::default()
+        });
+    };
+    Ok(FileTags {
+        song_id,
+        title: tag.title().map(std::borrow::Cow::into_owned),
+        artists: tag
+            .get_strings(ItemKey::TrackArtist)
+            .map(str::to_owned)
+            .collect(),
+        album: tag.album().map(std::borrow::Cow::into_owned),
+        has_genre: tag.genre().is_some_and(|genre| !genre.trim().is_empty()),
     })
 }
 
-/// ureq's own resolver with the IPv4 addresses moved to the front (F6). ureq connects to the
-/// addresses in order and has no connect timeout by default, so an IPv6 address that does not
-/// answer costs the system's 75 seconds before IPv4 is tried; IPv6 is still used when no IPv4
-/// address is there or none connects.
-#[derive(Debug, Default)]
-struct Ipv4First(DefaultResolver);
+/// The song ID stored in the file's own tag, where its format keeps it.
+fn native_song_id(file: &Path, file_type: FileType) -> Result<Option<SongId>, String> {
+    let mut handle = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let options = ParseOptions::new();
+    let id = match file_type {
+        FileType::Opus => OpusFile::read_from(&mut handle, options)
+            .map_err(|e| e.to_string())?
+            .vorbis_comments()
+            .get(SONG_ID_KEY)
+            .map(str::to_owned),
+        FileType::Mp4 => Mp4File::read_from(&mut handle, options)
+            .map_err(|e| e.to_string())?
+            .ilst()
+            .and_then(|ilst| ilst.get(&itunes_ident()))
+            .and_then(|atom| {
+                atom.data().find_map(|data| match data {
+                    AtomData::UTF8(text) => Some(text.clone()),
+                    _ => None,
+                })
+            }),
+        FileType::Mpeg => MpegFile::read_from(&mut handle, options)
+            .map_err(|e| e.to_string())?
+            .id3v2()
+            .and_then(|id3| id3.get_user_text(SONG_ID_KEY))
+            .map(str::to_owned),
+        _ => None,
+    };
+    Ok(id.map(SongId))
+}
 
-impl Resolver for Ipv4First {
-    fn resolve(
-        &self,
-        uri: &Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let mut addrs = self.0.resolve(uri, config, timeout)?;
-        ipv4_first(&mut addrs);
-        Ok(addrs)
+/// The name the song's ID is stored under (F6): a Vorbis comment, a freeform MP4 atom's name or a
+/// `TXXX` frame's description.
+const SONG_ID_KEY: &str = "SDL_ID";
+
+/// The MP4 atom `----:com.apple.iTunes:SDL_ID`.
+fn itunes_ident() -> AtomIdent<'static> {
+    AtomIdent::Freeform {
+        mean: "com.apple.iTunes".into(),
+        name: SONG_ID_KEY.into(),
     }
 }
 
-/// IPv4 addresses first, each family in the order it came (the sort is stable).
-fn ipv4_first(addrs: &mut [SocketAddr]) {
-    addrs.sort_by_key(SocketAddr::is_ipv6);
+/// Save `tag` into `target` as the file's own tag with the song ID added, where the format keeps
+/// the ID.
+pub(crate) fn save_with_id<F: FileLike>(
+    tag: Tag,
+    file_type: FileType,
+    id: &SongId,
+    target: &mut F,
+) -> Result<(), String> {
+    match file_type {
+        FileType::Opus => {
+            let mut comments = VorbisComments::from(tag);
+            comments.insert(SONG_ID_KEY.to_owned(), id.0.clone());
+            comments.save_to(target, WriteOptions::default())
+        }
+        FileType::Mp4 => {
+            let mut ilst = Ilst::from(tag);
+            ilst.insert(Atom::new(itunes_ident(), AtomData::UTF8(id.0.clone())));
+            ilst.save_to(target, WriteOptions::default())
+        }
+        FileType::Mpeg => {
+            let mut id3 = Id3v2Tag::from(tag);
+            id3.insert_user_text(SONG_ID_KEY.to_owned(), id.0.clone());
+            id3.save_to(target, WriteOptions::default())
+        }
+        _ => tag.save_to(target, WriteOptions::default()),
+    }
+    .map_err(|e| e.to_string())
 }
 
 /// Set the song's own fields on `tag` (F6, at landing); a field the song lacks leaves its tag unset.
@@ -427,63 +277,7 @@ pub fn place_from_tags(file: &Path, library: &Library) -> Result<Option<Place>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ipv4_addresses_are_tried_before_ipv6_ones() -> Result<(), std::net::AddrParseError> {
-        let mut addrs: Vec<SocketAddr> = vec![
-            "[2a01:4f8:c011:f68::1]:443".parse()?,
-            "142.132.241.153:443".parse()?,
-            "[2a01:4f8:c011:f68::2]:443".parse()?,
-            "142.132.241.154:443".parse()?,
-        ];
-        ipv4_first(&mut addrs);
-        let shown: Vec<String> = addrs.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            shown,
-            [
-                "142.132.241.153:443",
-                "142.132.241.154:443",
-                "[2a01:4f8:c011:f68::1]:443",
-                "[2a01:4f8:c011:f68::2]:443",
-            ]
-        );
-        // IPv6 alone is kept: it is the fallback when a host has no IPv4 address.
-        let mut only_v6: Vec<SocketAddr> = vec!["[2a01:4f8:c011:f68::1]:443".parse()?];
-        ipv4_first(&mut only_v6);
-        assert_eq!(only_v6.len(), 1);
-        Ok(())
-    }
-
-    fn genre(name: &str, count: Option<u32>) -> Genre {
-        Genre {
-            id: None,
-            count,
-            name: name.to_owned(),
-            disambiguation: None,
-        }
-    }
-
-    #[test]
-    fn top_genre_is_highest_count_first_of_equals() {
-        let genres = [
-            genre("a", Some(1)),
-            genre("b", Some(5)),
-            genre("c", Some(5)),
-            genre("d", None),
-        ];
-        assert_eq!(top_genre(Some(&genres)), Some("b".to_owned()));
-        assert_eq!(top_genre(Some(&[])), None);
-        assert_eq!(top_genre(None), None);
-    }
-
-    #[test]
-    fn release_cache_hands_out_one_cell_per_release_id() {
-        let cache = ReleaseCache::default();
-        assert!(Arc::ptr_eq(&cache.cell("r"), &cache.cell("r")));
-        assert!(!Arc::ptr_eq(&cache.cell("r"), &cache.cell("q")));
-    }
-
-    use crate::testkit::{TestResult, lib, make_audio, make_cover};
+    use crate::testkit::{TestResult, lib, make_audio, make_cover, make_song, serve_once};
     use sdl_core::SongSource;
 
     fn wanted(source: SongSource) -> WantedSong {
@@ -518,29 +312,100 @@ mod tests {
         })
     }
 
-    /// Serve `body` as `image/png` to the first request on a local port; returns its URL.
-    fn serve_once(body: Vec<u8>) -> Result<String, Box<dyn std::error::Error>> {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let url = format!("http://{}/cover.png", listener.local_addr()?);
-        std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut request = [0_u8; 2048];
-                let _ = stream.read(&mut request);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&body);
-            }
-        });
-        Ok(url)
-    }
-
     fn read_tag(file: &Path) -> Result<Tag, Box<dyn std::error::Error>> {
         let tagged = lofty::read_from_path(file)?;
         Ok(tagged.primary_tag().ok_or("no tag")?.clone())
+    }
+
+    #[tokio::test]
+    async fn tagging_an_opus_file_writes_the_song_id_and_reading_gives_it_back() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("t.opus");
+        make_audio(&file, 1)?;
+        let id = SongId("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10".into());
+        tag(&file, &spotify(), &id).await?;
+        assert_eq!(read(&file)?.song_id, Some(id));
+        let probed = crate::testkit::probe(&file)?;
+        assert_eq!(
+            probed.get("tag:sdl_id").map(String::as_str),
+            Some("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10")
+        );
+        assert_eq!(
+            probed.get("tag:title").map(String::as_str),
+            Some("Blue in Green")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reading_a_file_gives_its_song_id_title_artists_album_and_whether_it_has_a_genre()
+    -> TestResult {
+        let dir = tempfile::tempdir()?;
+        for ext in ["opus", "m4a", "mp3"] {
+            let file = dir.path().join(format!("t.{ext}"));
+            make_audio(&file, 1)?;
+            let id = SongId("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10".into());
+            tag(&file, &spotify(), &id).await?;
+            assert_eq!(
+                read(&file)?,
+                FileTags {
+                    song_id: Some(id),
+                    title: Some("Blue in Green".into()),
+                    artists: vec!["Miles Davis".into(), "Bill Evans".into()],
+                    album: Some("Kind of Blue".into()),
+                    has_genre: false,
+                },
+                "{ext}"
+            );
+            // A file `sdl` did not tag has no ID; this one has a genre.
+            let other = dir.path().join(format!("other.{ext}"));
+            make_song(&other, 1, "Else")?;
+            assert_eq!(
+                read(&other)?,
+                FileTags {
+                    song_id: None,
+                    title: Some("Else".into()),
+                    artists: vec!["The Artist".into()],
+                    album: Some("The Album".into()),
+                    has_genre: true,
+                },
+                "{ext}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tagging_an_m4a_or_mp3_file_writes_the_song_id_in_its_own_place() -> TestResult {
+        let id = SongId("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10".into());
+        let dir = tempfile::tempdir()?;
+        let m4a = dir.path().join("t.m4a");
+        make_audio(&m4a, 1)?;
+        tag(&m4a, &spotify(), &id).await?;
+        assert_eq!(read(&m4a)?.song_id, Some(id.clone()));
+        let bytes = std::fs::read(&m4a)?;
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"----"), "a freeform atom");
+        assert!(has(b"com.apple.iTunes") && has(b"SDL_ID"));
+        assert_eq!(
+            crate::testkit::probe(&m4a)?
+                .get("tag:title")
+                .map(String::as_str),
+            Some("Blue in Green")
+        );
+
+        let mp3 = dir.path().join("t.mp3");
+        make_audio(&mp3, 1)?;
+        tag(&mp3, &spotify(), &id).await?;
+        assert_eq!(read(&mp3)?.song_id, Some(id));
+        // ffprobe shows a TXXX frame by its description.
+        assert_eq!(
+            crate::testkit::probe(&mp3)?
+                .get("tag:sdl_id")
+                .map(String::as_str),
+            Some("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10")
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -550,7 +415,10 @@ mod tests {
         make_audio(&file, 1)?;
         let mut song = spotify();
         song.cover_url = Some(serve_once(make_cover(&dir.path().join("c.png"))?)?);
-        assert_eq!(write_tags(&file, &song).await?, Cover::Stored);
+        assert_eq!(
+            tag(&file, &song, &SongId("id".into())).await?,
+            Cover::Stored
+        );
         let tag = read_tag(&file)?;
         assert_eq!(tag.title().as_deref(), Some("Blue in Green"));
         assert_eq!(
@@ -578,117 +446,16 @@ mod tests {
         Ok(())
     }
 
-    /// The pictures of a file as (type, size), to tell that a cover is untouched. An M4A cover
-    /// has no type and reads as `Other`.
-    fn pictures(file: &Path) -> Result<Vec<(PictureType, usize)>, Box<dyn std::error::Error>> {
-        Ok(read_tag(file)?
-            .pictures()
-            .iter()
-            .map(|picture| (picture.pic_type(), picture.data().len()))
-            .collect())
-    }
-
-    /// The names in `dir`, sorted.
-    fn names(dir: &Path) -> Result<Vec<String>, std::io::Error> {
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            found.push(entry?.file_name().to_string_lossy().into_owned());
-        }
-        found.sort();
-        Ok(found)
-    }
-
     #[tokio::test]
-    async fn genre_and_totals_are_added_to_a_landed_song_and_nothing_else_changes() -> TestResult {
-        for ext in ["opus", "m4a", "mp3"] {
-            let dir = tempfile::tempdir()?;
-            let file = dir.path().join(format!("t.{ext}"));
-            make_audio(&file, 1)?;
-            let mut song = spotify();
-            song.cover_url = Some(serve_once(make_cover(&dir.path().join("c.png"))?)?);
-            assert_eq!(write_tags(&file, &song).await?, Cover::Stored, "{ext}");
-            let cover_before = pictures(&file)?;
-            let stream_before = crate::testkit::probe(&file)?;
-            let found = Enrichment {
-                genre: Some("Jazz".into()),
-                track_total: Some(5),
-                disc_total: Some(1),
-            };
-            add_enrichment(&file, &found)?;
-            let tag = read_tag(&file)?;
-            assert_eq!(tag.genre().as_deref(), Some("Jazz"), "{ext}");
-            assert_eq!(
-                (tag.track(), tag.track_total()),
-                (Some(3), Some(5)),
-                "{ext}"
-            );
-            assert_eq!((tag.disk(), tag.disk_total()), (Some(1), Some(1)), "{ext}");
-            assert_eq!(tag.title().as_deref(), Some("Blue in Green"), "{ext}");
-            assert_eq!(tag.album().as_deref(), Some("Kind of Blue"), "{ext}");
-            assert_eq!(tag.get_string(ItemKey::Isrc), Some("USSM15900001"), "{ext}");
-            assert_eq!(tag.get_strings(ItemKey::TrackArtist).count(), 2, "{ext}");
-            assert_eq!(
-                pictures(&file)?,
-                cover_before,
-                "{ext}: the cover is untouched"
-            );
-            assert_eq!(cover_before.len(), 1, "{ext}");
-            let stream_after = crate::testkit::probe(&file)?;
-            for key in ["codec_name", "sample_rate", "channels"] {
-                assert_eq!(
-                    stream_before.get(key),
-                    stream_after.get(key),
-                    "{ext}: {key}"
-                );
-            }
-            assert_eq!(
-                names(dir.path())?,
-                ["c.png".to_owned(), format!("t.{ext}")],
-                "{ext}: no temp file is left"
-            );
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_empty_answer_leaves_the_file_as_it_is_and_a_missing_value_its_tag() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("t.opus");
-        make_audio(&file, 1)?;
-        write_tags(&file, &spotify()).await?;
-        assert!(!has_genre(&file)?, "a landed song has no genre yet");
-        let bytes = std::fs::read(&file)?;
-        add_enrichment(&file, &Enrichment::default())?;
-        assert_eq!(std::fs::read(&file)?, bytes, "nothing found: not rewritten");
-        let only_genre = Enrichment {
-            genre: Some("Jazz".into()),
-            ..Enrichment::default()
-        };
-        add_enrichment(&file, &only_genre)?;
-        let tag = read_tag(&file)?;
-        assert_eq!(tag.genre().as_deref(), Some("Jazz"));
-        assert_eq!((tag.track_total(), tag.disk_total()), (None, None));
-        assert!(has_genre(&file)?);
-        // A file that is not there is an error naming it, not a new file.
-        let gone = dir.path().join("gone.opus");
-        assert!(matches!(
-            add_enrichment(&gone, &only_genre),
-            Err(LibraryError::Tag { .. })
-        ));
-        assert!(!gone.exists());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_link_song_is_tagged_from_its_own_fields_with_no_lookup() -> TestResult {
+    async fn a_link_song_is_tagged_from_its_own_fields() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("t.opus");
         make_audio(&file, 1)?;
         let song = link();
-        // No ISRC: nothing is asked of MusicBrainz, so nothing can fail and nothing is found.
-        let found = lookup(&song, &ReleaseCache::default()).await?;
-        assert_eq!(found, Enrichment::default());
-        assert_eq!(write_tags(&file, &song).await?, Cover::Missing);
+        assert_eq!(
+            tag(&file, &song, &SongId("id".into())).await?,
+            Cover::Missing
+        );
         let tag = read_tag(&file)?;
         assert_eq!(tag.title().as_deref(), Some("Blue in Green"));
         assert_eq!(tag.album().as_deref(), Some("Kind of Blue"));
@@ -706,7 +473,7 @@ mod tests {
         make_audio(&file, 1)?;
         let mut song = link();
         song.cover_url = Some("http://127.0.0.1:1/none.png".into());
-        let cover = write_tags(&file, &song).await?;
+        let cover = tag(&file, &song, &SongId("id".into())).await?;
         assert_eq!(cover, Cover::Missing);
         let tag = read_tag(&file)?;
         assert_eq!(tag.title().as_deref(), Some("Blue in Green"));
@@ -722,7 +489,7 @@ mod tests {
         make_audio(&file, 1)?;
         let mut song = link();
         song.cover_url = Some(serve_once(b"not an image".to_vec())?);
-        let cover = write_tags(&file, &song).await?;
+        let cover = tag(&file, &song, &SongId("id".into())).await?;
         assert_eq!(cover, Cover::Missing);
         assert_eq!(read_tag(&file)?.title().as_deref(), Some("Blue in Green"));
         Ok(())

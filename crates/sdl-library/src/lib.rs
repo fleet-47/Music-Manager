@@ -1,17 +1,17 @@
 //! What the library does to files and tags (F6, F7, F9): genre and totals from `MusicBrainz`, tag
-//! writing with `lofty`, playlist files, the `ffmpeg` converter and the Convert function.
+//! writing with `lofty`, playlist files and the `ffmpeg` converter.
 //!
-//! Modules: [`tags`] (F6), [`playlists`] (F7), [`converter`] and [`convert`] (F9). Devices (F10)
-//! are the `sdl-devices` crate, which uses this crate's converter and playlist writer.
+//! Modules: [`tags`] (F6), [`playlists`] (F7), [`converter`] (F9). Devices (F10) are the
+//! `sdl-devices` crate, which uses this crate's converter.
 
-pub mod convert;
 pub mod converter;
+pub mod genres;
 pub mod playlists;
-pub mod selection;
 pub mod tags;
 
-#[cfg(test)]
-mod testkit;
+/// Test helpers: real audio made with `ffmpeg`. Only tests turn the feature on.
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 
 use std::path::PathBuf;
 

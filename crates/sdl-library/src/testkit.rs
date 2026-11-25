@@ -12,12 +12,19 @@ use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// The owner's own library with its folder at `root` itself.
+#[must_use]
 pub fn lib(root: &Path) -> sdl_core::Library {
     sdl_core::Library::at("Me", root, true)
 }
 
 /// A `seconds`-long sine (with noise) at 48 kHz stereo, encoded by the extension of `path`
 /// (`.opus`, `.mp3`, `.m4a`), tagged with a title, artist, album, track 3 of 12 and genre.
+///
+/// # Errors
+/// The file cannot be made or read.
+///
+/// # Panics
+/// The outside tool (`ffmpeg`, `ffprobe`) exits with a failure.
 pub fn make_song(path: &Path, seconds: u32, title: &str) -> TestResult {
     make_audio(path, seconds)?;
     let tagged = lofty::read_from_path(path)?;
@@ -34,6 +41,12 @@ pub fn make_song(path: &Path, seconds: u32, title: &str) -> TestResult {
 }
 
 /// The same audio with no tags at all.
+///
+/// # Errors
+/// The file cannot be made or read.
+///
+/// # Panics
+/// The outside tool (`ffmpeg`, `ffprobe`) exits with a failure.
 pub fn make_audio(path: &Path, seconds: u32) -> TestResult {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -57,6 +70,12 @@ pub fn make_audio(path: &Path, seconds: u32) -> TestResult {
 
 /// `ffprobe` fields of the first audio stream and the container tags, as `key -> value`.
 /// Tag keys are lower-cased and prefixed `tag:`.
+///
+/// # Errors
+/// The file cannot be made or read.
+///
+/// # Panics
+/// The outside tool (`ffmpeg`, `ffprobe`) exits with a failure.
 pub fn probe(path: &Path) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
     let output = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "a:0"])
@@ -87,6 +106,12 @@ pub fn probe(path: &Path) -> Result<HashMap<String, String>, Box<dyn std::error:
 }
 
 /// A small PNG made by `ffmpeg` at `path`; returns its bytes.
+///
+/// # Errors
+/// The file cannot be made or read.
+///
+/// # Panics
+/// The outside tool (`ffmpeg`, `ffprobe`) exits with a failure.
 pub fn make_cover(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let status = Command::new("ffmpeg")
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
@@ -95,4 +120,27 @@ pub fn make_cover(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         .status()?;
     assert!(status.success(), "ffmpeg could not make a cover");
     Ok(std::fs::read(path)?)
+}
+
+/// Serve `body` as `image/png` to the first request on a local port; returns its URL.
+///
+/// # Errors
+/// The local port cannot be opened.
+pub fn serve_once(body: Vec<u8>) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/cover.png", listener.local_addr()?);
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0_u8; 2048];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    Ok(url)
 }
