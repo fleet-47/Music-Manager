@@ -31,3 +31,27 @@ fn the_area_goes_with_the_last_folder_and_not_before() -> TestResult {
     assert!(music_root.path().is_dir(), "the music root itself stays");
     Ok(())
 }
+
+#[test]
+fn folders_made_while_others_drop_never_fail() -> TestResult {
+    let music_root = tempfile::tempdir()?;
+    let root = music_root.path();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| -> std::io::Result<()> {
+                    for _ in 0..500 {
+                        drop(ScratchFolder::new(root)?);
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().map_err(|_| "a worker panicked")??;
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert!(!root.join(".sdl-tmp").exists());
+    Ok(())
+}
