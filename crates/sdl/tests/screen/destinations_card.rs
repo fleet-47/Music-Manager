@@ -1,0 +1,95 @@
+use sdl_core::{
+    Destination, DestinationId, DestinationKind, DestinationLine, DestinationsCard, Format, State,
+};
+
+use crate::Test;
+use crate::support::{app_with, draw, row_of, shows};
+
+/// 12 November 2026, 10:00 UTC.
+const SYNCED: u64 = 1_794_477_600;
+
+fn line(
+    kind: DestinationKind,
+    name: &str,
+    plugged_in: bool,
+    format: Option<Format>,
+) -> DestinationLine {
+    DestinationLine {
+        destination: Destination {
+            id: DestinationId(name.to_owned()),
+            kind,
+            name: name.to_owned(),
+        },
+        plugged_in,
+        format,
+        songs_in_selection: 2_053,
+        songs_there: 0,
+        free_bytes: None,
+        size_bytes: None,
+        last_sync: None,
+        last_scan: None,
+    }
+}
+
+#[test]
+fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> Test {
+    let snowsky = DestinationLine {
+        songs_there: 1_792,
+        free_bytes: Some(22_800_000_000),
+        size_bytes: Some(64_000_000_000),
+        ..line(DestinationKind::Player, "SNOWSKY", true, Some(Format::Mp3))
+    };
+    let walkman = DestinationLine {
+        songs_there: 1_640,
+        last_sync: Some(SYNCED),
+        ..line(DestinationKind::Player, "Walkman", false, None)
+    };
+    let folder = DestinationLine {
+        songs_there: 2_053,
+        ..line(
+            DestinationKind::Folder,
+            "Music-converted",
+            false,
+            Some(Format::M4a),
+        )
+    };
+    let state = State {
+        destinations: DestinationsCard {
+            lines: vec![walkman, snowsky, folder].into(),
+            ..DestinationsCard::default()
+        },
+        ..State::default()
+    };
+    let lines = draw(&mut app_with(120, 17, state))?;
+    // The plugged-in player is the chosen destination: its songs, songs there, songs to copy.
+    assert!(shows(&lines, "2,053 songs"), "{lines:#?}");
+    assert!(shows(&lines, "✓ 1,792"), "{lines:#?}");
+    assert!(shows(&lines, "○ 261"), "{lines:#?}");
+    // A player has a storage meter and its free space.
+    assert!(shows(&lines, "22.8 GB free"), "{lines:#?}");
+    assert!(shows(&lines, "▰") && shows(&lines, "▱"), "{lines:#?}");
+    let destinations = |name: &str| -> Result<String, String> {
+        row_of(&lines, name)
+            .and_then(|at| lines.get(at))
+            .map(|row| row.chars().skip(75).collect())
+            .ok_or_else(|| format!("no row for {name}: {lines:#?}"))
+    };
+    let plugged = destinations("SNOWSKY MP3")?;
+    assert!(
+        plugged.contains("● SNOWSKY MP3") && plugged.contains("1,792"),
+        "{plugged}"
+    );
+    assert!(plugged.contains("○ 261"), "songs to copy: {plugged}");
+    let unplugged = destinations("Walkman")?;
+    assert!(
+        unplugged.contains("○ Walkman As is") && unplugged.contains("1,640"),
+        "{unplugged}"
+    );
+    assert!(unplugged.contains("12/11"), "last sync: {unplugged}");
+    let folder = destinations("Music-converted")?;
+    assert!(
+        folder.contains("▸ Music-converted M4A") && folder.contains("2,053"),
+        "{folder}"
+    );
+    Ok(())
+}
