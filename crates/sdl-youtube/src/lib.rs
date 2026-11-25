@@ -1,20 +1,23 @@
-//! `YouTube` Music matching (`innertube-rs`), link listing and downloading (the `yt-dlp` binary,
-//! run through `sdl_core::process`).
+//! `YouTube` Music matching (`innertube-rs`), link reading and fetching (the `yt-dlp` binary, run
+//! through `sdl_core::process`).
 //!
 //! - [`matching`] (F3): a wanted song against `YouTube` Music, returning a match or the candidates
 //!   held for review.
-//! - [`download`] (F3): a match's audio as Opus, or a link's own audio as served.
-//! - [`link`] (F5): what a pasted link contains, as wanted songs.
-//!
-//! `yt-dlp` is run through `sdl_core::process::run`.
+//! - [`fetch`] (F3): one link's audio as a finished temp file, as Opus or as served.
+//! - [`pages`] (F5): what a pasted link is and the songs it lists, as pages.
 
-mod download;
+mod fetch;
 mod link;
 mod matching;
 
-pub use download::{Downloaded, download_opus, download_own_audio};
-pub use link::{LinkItem, LinkListing, PlaylistInfo, list_link, read_item};
+pub use fetch::{Audio, Fetched, fetch};
+pub use link::{LinkKind, Linked, pages, route};
 pub use matching::Matcher;
+
+/// Run the real `yt-dlp` and return what it printed on stdout.
+async fn ytdlp(args: Vec<std::ffi::OsString>) -> Result<Vec<u8>, YoutubeError> {
+    Ok(sdl_core::process::run("yt-dlp", &args).await?)
+}
 
 /// Errors from the `YouTube` crate. Messages are plain words fit for the error popup.
 #[derive(Debug, thiserror::Error)]

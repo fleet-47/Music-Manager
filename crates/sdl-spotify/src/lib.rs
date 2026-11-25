@@ -15,21 +15,23 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use futures::TryStreamExt;
+use futures::channel::mpsc::{self, Sender};
+use futures::{SinkExt, StreamExt, TryStreamExt};
 use rspotify::Token;
 use rspotify::clients::pagination::Paginator;
 use rspotify::clients::{BaseClient, OAuthClient};
 use rspotify::http::HttpError;
-use rspotify::model::{FullTrack, PlayableItem, PlaylistId, PlaylistItem};
+use rspotify::model::{FullTrack, PlayableItem, PlaylistId, PlaylistItem, SavedTrack};
 use rspotify::prelude::Id;
 use rspotify::scopes;
 use rspotify::{AuthCodePkceSpotify, ClientError, ClientResult};
 use rspotify::{CallbackError, Config, Credentials, OAuth, TokenCallback};
-use sdl_core::event::{LIKED_SONGS_ID, LIKED_SONGS_NAME};
-
 mod keychain;
 use keychain::{Keychain, TokenStore};
-use sdl_core::{EventKind, EventSender, ListChoice, SignInState, SongSource, WantedSong};
+use sdl_core::{
+    Entry, ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Page, Pages, SongSource,
+    WantedSong,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -87,6 +89,45 @@ pub enum SpotifyError {
     /// Any other `rspotify` failure.
     #[error("Spotify error: {0}")]
     Api(ClientError),
+}
+
+impl From<SpotifyError> for ErrorInfo {
+    fn from(error: SpotifyError) -> Self {
+        match error {
+            SpotifyError::RateLimited { retry_after } => Self {
+                message: "Spotify's rate limit was reached.".to_owned(),
+                advice: retry_after.map_or_else(
+                    || "Wait unknown. Try again later.".to_owned(),
+                    |wait| format!("Wait {}, then sync again.", wait_text(wait)),
+                ),
+            },
+            SpotifyError::Forbidden { reason } => Self {
+                message: format!("Spotify refused the request: {reason}"),
+                advice: "Check the app's settings on developer.spotify.com.".to_owned(),
+            },
+            SpotifyError::SignInRefused(_) | SpotifyError::Browser(_) | SpotifyError::Listen(_) => {
+                Self {
+                    message: error.to_string(),
+                    advice: "Sync again to sign in.".to_owned(),
+                }
+            }
+            SpotifyError::BadListId(_) | SpotifyError::Api(_) => Self {
+                message: error.to_string(),
+                advice: "Try again later.".to_owned(),
+            },
+        }
+    }
+}
+
+/// A wait as `1 h 30 min`, `5 min` or `42 s`, rounded up to the next unit shown.
+fn wait_text(wait: Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        _ if wait.as_secs() < 60 => format!("{} s", wait.as_secs()),
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
 }
 
 /// Turn a failed rspotify call into the crate's error. A 429 reads `Retry-After`; a 403 reads
@@ -165,23 +206,12 @@ impl Session {
 
 /// What [`resume`] found.
 #[derive(Debug)]
-pub struct Resumed {
-    /// A signed-in session, or `None` when the browser sign-in is needed (no stored token, the
-    /// Keychain could not be read, or Spotify refused the stored token).
-    pub session: Option<Session>,
-    /// Why the Keychain could not be read or written, in plain words. A Keychain failure never
-    /// blocks a sync; the caller shows this once.
-    pub keychain_problem: Option<String>,
-}
-
-/// A session made by the browser sign-in.
-#[derive(Debug)]
-pub struct SignedIn {
-    /// The session.
-    pub session: Session,
-    /// Why the new refresh token could not be remembered, in plain words; the caller shows it
-    /// once.
-    pub keychain_problem: Option<String>,
+pub enum Resumed {
+    /// A signed-in session.
+    Session(Box<Session>),
+    /// The browser sign-in is needed: no stored token, the Keychain could not be read, or Spotify
+    /// refused the stored token.
+    BrowserNeeded,
 }
 
 /// Sign in without the browser (F4): read the refresh token from the macOS Keychain (service
@@ -194,7 +224,7 @@ pub struct SignedIn {
 ///
 /// # Errors
 /// An API or network failure that is not a refusal ([`SpotifyError::Api`]). A refusal (HTTP 400 or
-/// 401 from the token call) is `Ok` with no session.
+/// 401 from the token call) is `Ok(Resumed::BrowserNeeded)`.
 pub async fn resume(client_id: &str) -> Result<Resumed, SpotifyError> {
     resume_with(Arc::new(Keychain), client_id).await
 }
@@ -202,24 +232,9 @@ pub async fn resume(client_id: &str) -> Result<Resumed, SpotifyError> {
 /// [`resume`] over any [`TokenStore`].
 async fn resume_with(store: Arc<dyn TokenStore>, client_id: &str) -> Result<Resumed, SpotifyError> {
     let reader = Arc::clone(&store);
-    let stored = match tokio::task::spawn_blocking(move || reader.read())
-        .await
-        .map_err(|error| format!("the Keychain call did not finish: {error}"))
-        .and_then(|read| read)
-    {
-        Ok(Some(token)) => token,
-        Ok(None) => {
-            return Ok(Resumed {
-                session: None,
-                keychain_problem: None,
-            });
-        }
-        Err(problem) => {
-            return Ok(Resumed {
-                session: None,
-                keychain_problem: Some(problem),
-            });
-        }
+    // A Keychain that cannot be read never fails a resume: the browser sign-in takes over.
+    let Ok(Ok(Some(stored))) = tokio::task::spawn_blocking(move || reader.read()).await else {
+        return Ok(Resumed::BrowserNeeded);
     };
     let (client, problem) = new_client(client_id, store);
     set_token(
@@ -232,47 +247,71 @@ async fn resume_with(store: Arc<dyn TokenStore>, client_id: &str) -> Result<Resu
     .await?;
     match client.refresh_token().await {
         Ok(()) => {}
-        Err(error) if is_refusal(&error) => {
-            return Ok(Resumed {
-                session: None,
-                keychain_problem: None,
-            });
-        }
+        Err(error) if is_refusal(&error) => return Ok(Resumed::BrowserNeeded),
         Err(error) => return Err(classify(error).await),
     }
     keep_refresh_token(&client, &stored).await?;
-    Ok(Resumed {
-        keychain_problem: take_problem(&problem),
-        session: Some(Session { client, problem }),
-    })
+    Ok(Resumed::Session(Box::new(Session { client, problem })))
 }
 
-/// Sign in with the browser (F4): authorize URL opened with `open`, code received on our own
-/// `tokio::net::TcpListener` at `127.0.0.1:9900`, then `request_token`; the refresh token is
-/// stored in the Keychain by the client's token callback. Sends `SignIn(WaitingForBrowser)` on
-/// `events` once the browser is open. The listener is dropped on every way out (success, failure,
-/// and the task being aborted), so the port is always freed. The caller asks "Sync Spotify opens
-/// your browser" first (it sends `SignIn(NeedsBrowser)` and waits for `Go`), and sends
-/// `SignIn(SignedIn)` after either way of signing in.
+/// A browser sign-in that has begun: the browser is open and the listener is bound. Dropping it
+/// cancels the sign-in and frees the port.
+#[derive(Debug)]
+pub struct PendingSignIn {
+    client: AuthCodePkceSpotify,
+    problem: Problem,
+    listener: TcpListener,
+}
+
+impl PendingSignIn {
+    /// Wait for the browser's redirect, answer it, and exchange its code for a token; the refresh
+    /// token is stored in the Keychain by the client's token callback. The listener is dropped on
+    /// every way out, so the port is freed.
+    ///
+    /// # Errors
+    /// The redirect carried `error=` ([`SpotifyError::SignInRefused`]), the listener failed, or
+    /// Spotify refused the token request.
+    pub async fn finish(self) -> Result<Session, SpotifyError> {
+        let Self {
+            client,
+            problem,
+            listener,
+        } = self;
+        let code = wait_for_code(&listener, &client).await?;
+        drop(listener);
+        api(client.request_token(&code)).await?;
+        Ok(Session { client, problem })
+    }
+}
+
+/// Begin the browser sign-in (F4): the authorize URL from `get_authorize_url`, our own listener
+/// bound on `127.0.0.1:9900`, and the browser opened with `open`.
 ///
 /// # Errors
-/// Sign-in failed. The caller ends the task with it, which is the one message the owner sees.
-pub async fn sign_in_browser(
-    client_id: &str,
-    events: &EventSender,
-) -> Result<SignedIn, SpotifyError> {
-    sign_in_with(Arc::new(Keychain), client_id, events).await
+/// The listener could not bind, or the browser could not be opened.
+pub async fn begin(client_id: &str) -> Result<PendingSignIn, SpotifyError> {
+    begin_at(Arc::new(Keychain), client_id, LISTEN_ADDR, |url| {
+        open::that_detached(url)
+    })
+    .await
 }
 
-async fn sign_in_with(
+async fn begin_at(
     store: Arc<dyn TokenStore>,
     client_id: &str,
-    events: &EventSender,
-) -> Result<SignedIn, SpotifyError> {
-    let (client, problem) = authorize(store, client_id, events).await?;
-    Ok(SignedIn {
-        keychain_problem: take_problem(&problem),
-        session: Session { client, problem },
+    addr: &str,
+    open_browser: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<PendingSignIn, SpotifyError> {
+    let (mut client, problem) = new_client(client_id, store);
+    let url = client.get_authorize_url(None).map_err(SpotifyError::Api)?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(SpotifyError::Listen)?;
+    open_browser(&url).map_err(SpotifyError::Browser)?;
+    Ok(PendingSignIn {
+        client,
+        problem,
+        listener,
     })
 }
 
@@ -360,25 +399,6 @@ fn is_refusal(error: &ClientError) -> bool {
         http.as_ref(),
         HttpError::StatusCode(response) if matches!(response.status().as_u16(), 400 | 401)
     )
-}
-
-/// The PKCE flow: authorize URL, browser, code on the listener, token.
-async fn authorize(
-    store: Arc<dyn TokenStore>,
-    client_id: &str,
-    events: &EventSender,
-) -> Result<(AuthCodePkceSpotify, Problem), SpotifyError> {
-    let (mut client, problem) = new_client(client_id, store);
-    let url = client.get_authorize_url(None).map_err(SpotifyError::Api)?;
-    let listener = TcpListener::bind(LISTEN_ADDR)
-        .await
-        .map_err(SpotifyError::Listen)?;
-    open::that_detached(&url).map_err(SpotifyError::Browser)?;
-    events.send(EventKind::SignIn(SignInState::WaitingForBrowser));
-    let code = wait_for_code(&listener, &client).await?;
-    drop(listener);
-    api(client.request_token(&code)).await?;
-    Ok((client, problem))
 }
 
 /// Accept connections until one carries a request with `code=` that rspotify's
@@ -516,14 +536,20 @@ fn to_song(track: &FullTrack) -> Option<WantedSong> {
         disc_number: u32::try_from(track.disc_number).ok(),
         date: track.album.release_date.clone(),
         isrc: track.external_ids.get("isrc").cloned(),
-        duration: track.duration.to_std().ok(),
+        duration: track.duration.to_std().ok().map(|length| {
+            Duration::from_secs(
+                length
+                    .as_secs()
+                    .saturating_add(u64::from(length.subsec_millis() >= 500)),
+            )
+        }),
         cover_url: track.album.images.first().map(|image| image.url.clone()),
     })
 }
 
 /// What one listed entry is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Entry {
+enum Row {
     /// A song (boxed: it is far larger than the other variants).
     Song(Box<WantedSong>),
     /// Not a song: a local file, an episode, or a removed song (no item).
@@ -532,113 +558,101 @@ enum Entry {
     Unreadable,
 }
 
-impl From<Option<WantedSong>> for Entry {
+impl From<Option<WantedSong>> for Row {
     fn from(song: Option<WantedSong>) -> Self {
         song.map_or(Self::NotASong, |song| Self::Song(Box::new(song)))
     }
 }
 
 /// What one playlist entry is.
-fn playlist_entry(entry: PlaylistItem) -> Entry {
+fn playlist_entry(entry: PlaylistItem) -> Row {
     match entry.item {
         Some(PlayableItem::Track(track)) => to_song(&track).into(),
-        Some(PlayableItem::Unknown(_)) => Entry::Unreadable,
-        Some(PlayableItem::Episode(_)) | None => Entry::NotASong,
+        Some(PlayableItem::Unknown(_)) => Row::Unreadable,
+        Some(PlayableItem::Episode(_)) | None => Row::NotASong,
     }
 }
 
-/// The songs of one ticked list, in list order (a song named twice appears twice).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListedSongs {
-    /// The list.
-    pub list: ListChoice,
-    /// Its songs. Local files and episodes are left out.
-    pub songs: Vec<WantedSong>,
-    /// Entries Spotify sent that could not be read as songs; they are not in `songs`.
-    pub unreadable: usize,
+/// One page of ours from the rows of one page of theirs: the songs in order, and how many rows
+/// could not be read. Rows that are not songs (local files, episodes, removed songs) are left out
+/// and not counted.
+fn page_of<T>(rows: Vec<T>, row: impl Fn(T) -> Row) -> Page {
+    let mut page = Page::default();
+    for row in rows.into_iter().map(row) {
+        match row {
+            Row::Song(song) => page.entries.push(Entry::Wanted(song)),
+            Row::NotASong => {}
+            Row::Unreadable => page.unreadable = page.unreadable.saturating_add(1),
+        }
+    }
+    page
 }
 
-/// Drain one paginated listing into `tracks`, counting the entries that could not be read in
-/// `unreadable`, and sending a headline per page received.
-async fn drain<T>(
+/// One page of a playlist listing as one of ours.
+fn playlist_page(items: Vec<PlaylistItem>) -> Page {
+    page_of(items, playlist_entry)
+}
+
+/// One page of the saved-tracks listing as one of ours.
+fn saved_page(items: Vec<SavedTrack>) -> Page {
+    page_of(items, |saved| to_song(&saved.track).into())
+}
+
+/// Send one page of ours per page of theirs. Ends quietly when the receiver is gone.
+async fn forward<T>(
     items: Paginator<'_, ClientResult<T>>,
-    list: &ListChoice,
-    events: &EventSender,
-    (tracks, unreadable): (&mut Vec<WantedSong>, &mut usize),
-    to_row: impl Fn(T) -> Entry,
+    sender: &mut Sender<Result<Page, ErrorInfo>>,
+    to_page: impl Fn(Vec<T>) -> Page,
 ) -> Result<(), SpotifyError> {
     let mut pages = items.try_chunks(PAGE);
-    events.send(EventKind::Headline(format!(
-        "Listing {} ({} so far)",
-        list.name,
-        tracks.len()
-    )));
     loop {
         let page = match pages.try_next().await {
             Ok(Some(page)) => page,
-            Ok(None) => break,
+            Ok(None) => return Ok(()),
             Err(error) => return Err(classify(error.1).await),
         };
-        for row in page.into_iter().map(&to_row) {
-            match row {
-                Entry::Song(song) => tracks.push(*song),
-                Entry::NotASong => {}
-                Entry::Unreadable => *unreadable = unreadable.saturating_add(1),
-            }
+        if sender.send(Ok(to_page(page))).await.is_err() {
+            return Ok(());
         }
-        events.send(EventKind::Headline(format!(
-            "Listing {} ({} so far)",
-            list.name,
-            tracks.len()
-        )));
     }
-    Ok(())
 }
 
-/// The songs of the `chosen` lists, one [`ListedSongs`] per list in the given order, through
-/// rspotify's paginators (50 per page). Local files and episodes are skipped. Sends
-/// [`EventKind::Headline`] while listing.
+/// The songs of one list, in list order, as a stream of pages: one of ours per page of
+/// rspotify's paginators (50 a page). An error ends the stream as its last item. Dropping the
+/// stream stops the listing.
 ///
-/// # Errors
-/// An API or network failure, [`SpotifyError::RateLimited`], or [`SpotifyError::BadListId`].
-pub async fn list_songs(
-    session: &Session,
-    chosen: &[ListChoice],
-    events: &EventSender,
-) -> Result<Vec<ListedSongs>, SpotifyError> {
-    let client = &session.client;
-    let mut listed = Vec::with_capacity(chosen.len());
-    for list in chosen {
-        let mut songs = Vec::new();
-        let mut unreadable = 0;
-        if list.id == LIKED_SONGS_ID {
-            drain(
+/// Must be called inside a tokio runtime.
+pub fn songs(session: &Session, list: &ListChoice) -> Pages {
+    let (mut sender, receiver) = mpsc::channel(0);
+    let client = session.client.clone();
+    let list_id = list.id.clone();
+    tokio::spawn(async move {
+        let listed = if list_id == LIKED_SONGS_ID {
+            forward(
                 client.current_user_saved_tracks(None),
-                list,
-                events,
-                (&mut songs, &mut unreadable),
-                |saved| to_song(&saved.track).into(),
+                &mut sender,
+                saved_page,
             )
-            .await?;
+            .await
         } else {
-            let id = PlaylistId::from_id(list.id.as_str())
-                .map_err(|_| SpotifyError::BadListId(list.id.clone()))?;
-            drain(
-                client.playlist_items(id, None, None),
-                list,
-                events,
-                (&mut songs, &mut unreadable),
-                playlist_entry,
-            )
-            .await?;
+            match PlaylistId::from_id(list_id.as_str()) {
+                Ok(id) => {
+                    forward(
+                        client.playlist_items(id, None, None),
+                        &mut sender,
+                        playlist_page,
+                    )
+                    .await
+                }
+                Err(_) => Err(SpotifyError::BadListId(list_id)),
+            }
+        };
+        if let Err(error) = listed {
+            // The receiver being gone is the only way this fails, and then nobody is waiting.
+            let _ = sender.send(Err(ErrorInfo::from(error))).await;
         }
-        listed.push(ListedSongs {
-            list: list.clone(),
-            songs,
-            unreadable,
-        });
-    }
-    Ok(listed)
+    });
+    receiver.boxed()
 }
 
 #[cfg(test)]
@@ -692,23 +706,76 @@ mod tests {
         }
     }
 
+    fn free_address() -> Result<String, std::io::Error> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        Ok(listener.local_addr()?.to_string())
+    }
+
     #[tokio::test]
-    async fn no_stored_token_asks_for_the_browser_without_a_problem() -> TestResult {
-        let resumed = resume_with(Arc::new(Memory::default()), "client").await?;
-        assert!(resumed.session.is_none());
-        assert_eq!(resumed.keychain_problem, None);
+    async fn dropping_a_pending_sign_in_frees_the_port_so_a_second_begin_succeeds() -> TestResult {
+        let addr = free_address()?;
+        let begin = || begin_at(Arc::new(Memory::default()), "client", &addr, |_| Ok(()));
+        let first = begin().await?;
+        assert!(
+            matches!(begin().await, Err(SpotifyError::Listen(_))),
+            "the first sign-in holds the port"
+        );
+        drop(first);
+        let second = begin().await?;
+        drop(second);
+        Ok(())
+    }
+
+    /// What a browser does: send one request to the listener and read the whole reply.
+    async fn visit(addr: &str, target: &str) -> Result<String, std::io::Error> {
+        let mut stream = TcpStream::connect(addr).await?;
+        stream
+            .write_all(format!("GET {target} HTTP/1.1\r\n\r\n").as_bytes())
+            .await?;
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await?;
+        Ok(String::from_utf8_lossy(&reply).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_redirect_with_an_error_fails_the_sign_in_with_that_reason_after_a_request_with_no_code()
+    -> TestResult {
+        let addr = free_address()?;
+        let pending = begin_at(Arc::new(Memory::default()), "client", &addr, |_| Ok(())).await?;
+        let browser = async {
+            let stray = visit(&addr, "/favicon.ico").await?;
+            let refused = visit(&addr, "/?error=access_denied&state=s").await?;
+            Ok::<_, std::io::Error>((stray, refused))
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(pending.finish(), browser)
+        })
+        .await;
+        let (finished, replies) = waited.map_err(|_| "the sign-in never ended")?;
+        let (stray, refused) = replies?;
+        assert!(
+            stray.starts_with("HTTP/1.1 404"),
+            "answered, not ignored: {stray}"
+        );
+        assert!(refused.starts_with("HTTP/1.1 200 OK"));
+        assert!(
+            matches!(finished, Err(SpotifyError::SignInRefused(ref reason)) if reason == "access_denied"),
+            "{finished:?}"
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_keychain_read_failure_asks_for_the_browser_and_says_why() -> TestResult {
+    async fn a_keychain_that_cannot_be_read_does_not_fail_a_resume_and_the_browser_is_asked_for()
+    -> TestResult {
         let store = Memory {
             read_fails: true,
             ..Memory::default()
         };
         let resumed = resume_with(Arc::new(store), "client").await?;
-        assert!(resumed.session.is_none());
-        assert_eq!(resumed.keychain_problem.as_deref(), Some("cannot read"));
+        assert!(matches!(resumed, Resumed::BrowserNeeded));
+        let empty = resume_with(Arc::new(Memory::default()), "client").await?;
+        assert!(matches!(empty, Resumed::BrowserNeeded));
         Ok(())
     }
 
@@ -838,8 +905,8 @@ mod tests {
             })
         };
         let unreadable = PlayableItem::Unknown(serde_json::json!({"name": "no external_ids"}));
-        assert_eq!(entry(Some(unreadable)), Entry::Unreadable);
-        assert_eq!(entry(None), Entry::NotASong, "a removed song");
+        assert_eq!(entry(Some(unreadable)), Row::Unreadable);
+        assert_eq!(entry(None), Row::NotASong, "a removed song");
     }
 
     #[tokio::test]
@@ -869,6 +936,70 @@ mod tests {
         assert_eq!(code?, "the-code");
         assert!(String::from_utf8_lossy(&reply?).starts_with("HTTP/1.1 200 OK"));
         Ok(())
+    }
+
+    fn recorded_track(id: &str, name: &str) -> String {
+        format!(
+            r#"{{"item":{{"album":{{"album_type":"album","artists":[{{"external_urls":{{}},"href":null,"id":null,"name":"Band"}}],
+            "external_urls":{{}},"href":null,"id":null,"images":[{{"height":640,"url":"https://i/cover.jpg","width":640}}],
+            "name":"Album","release_date":"2020-05-01"}},
+            "artists":[{{"external_urls":{{}},"href":null,"id":null,"name":"Band"}},{{"external_urls":{{}},"href":null,"id":null,"name":"Guest"}}],
+            "disc_number":1,"duration_ms":213400,"explicit":false,"external_ids":{{"isrc":"GBAAA2000001"}},
+            "external_urls":{{}},"href":null,"id":"{id}","is_local":false,"name":"{name}","preview_url":null,
+            "track_number":3,"type":"track"}},"is_local":false}}"#
+        )
+    }
+
+    #[test]
+    fn a_playlist_page_keeps_its_songs_in_order_and_counts_only_what_could_not_be_read()
+    -> TestResult {
+        let local = r#"{"item":{"album":{"artists":[],"external_urls":{},"images":[],"name":"","album_type":null,"href":null,"id":null},
+            "artists":[],"disc_number":1,"duration_ms":1000,"explicit":false,"external_ids":{},"external_urls":{},
+            "href":null,"id":null,"is_local":true,"name":"Local","preview_url":null,"track_number":1,"type":"track"},"is_local":true}"#;
+        let json = format!(
+            "[{},{local},{{\"item\":null,\"is_local\":false}},{{\"item\":{{\"name\":\"no external_ids\"}},\"is_local\":false}},{}]",
+            recorded_track("4uLU6hMCjMI75M1A2tKUQC", "First"),
+            recorded_track("5uLU6hMCjMI75M1A2tKUQC", "Second"),
+        );
+        let items: Vec<PlaylistItem> = serde_json::from_str(&json)?;
+        let page = playlist_page(items);
+        let song = |id: &str, title: &str| {
+            Entry::Wanted(Box::new(WantedSong {
+                source: SongSource::Spotify {
+                    track_id: id.to_owned(),
+                },
+                title: title.to_owned(),
+                artists: vec!["Band".to_owned(), "Guest".to_owned()],
+                album: Some("Album".to_owned()),
+                album_artist: Some("Band".to_owned()),
+                track_number: Some(3),
+                disc_number: Some(1),
+                date: Some("2020-05-01".to_owned()),
+                isrc: Some("GBAAA2000001".to_owned()),
+                duration: Some(Duration::from_secs(213)),
+                cover_url: Some("https://i/cover.jpg".to_owned()),
+            }))
+        };
+        assert_eq!(
+            page,
+            Page {
+                entries: vec![
+                    song("4uLU6hMCjMI75M1A2tKUQC", "First"),
+                    song("5uLU6hMCjMI75M1A2tKUQC", "Second"),
+                ],
+                unreadable: 1,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rate_limit_notice_shows_the_wait_or_says_it_is_unknown() {
+        let notice = |retry_after| ErrorInfo::from(SpotifyError::RateLimited { retry_after });
+        let known = notice(Some(Duration::from_mins(90)));
+        assert_eq!(known.message, "Spotify's rate limit was reached.");
+        assert_eq!(known.advice, "Wait 1 h 30 min, then sync again.");
+        assert_eq!(notice(None).advice, "Wait unknown. Try again later.");
     }
 
     #[test]

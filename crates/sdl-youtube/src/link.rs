@@ -1,47 +1,57 @@
-//! What a pasted link contains (F5), as wanted songs.
+//! What a pasted link contains (F5), as pages of wanted songs.
 //!
-//! Both calls run `yt-dlp` ([`sdl_core::process`]) and read its JSON with `serde`; the reading itself
-//! is pure and tested without the binary.
+//! The one call, [`pages`], runs `yt-dlp` ([`sdl_core::process`]) and reads its JSON with `serde`;
+//! the reading itself is pure and tested without the binary.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::time::Duration;
 
-use sdl_core::{SongSource, WantedSong};
+use futures::stream::{self, StreamExt};
+use sdl_core::{Entry, ErrorInfo, Page, Pages, Route, SongSource, WantedSong};
 use serde::Deserialize;
 use url::Url;
 
 use crate::YoutubeError;
 
-/// A playlist link's name and id as `yt-dlp` reports them.
+/// What a link is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaylistInfo {
-    /// Playlist title; the playlist file is named after it (F7). The id when the title is empty.
-    pub name: String,
-    /// Playlist id, the file-name fallback.
-    pub id: String,
+pub enum LinkKind {
+    /// A playlist link: it becomes a saved source named after the playlist (F5).
+    Playlist {
+        /// Playlist title; the playlist file is named after it (F7). The id when the title is
+        /// empty.
+        name: String,
+        /// Playlist id, the file-name fallback.
+        id: String,
+    },
+    /// A single video: its song joins the library's one `Links` source (F5).
+    Song,
+}
+
+/// What a link is and the songs it lists.
+pub struct Linked {
+    /// What the link is.
+    pub kind: LinkKind,
+    /// The link's items in order, one page per item.
+    pub pages: Pages,
 }
 
 /// One item of a flat listing. A flat listing can lack fields, so only the URL is relied on;
-/// [`read_item`] reads the rest.
+/// the item's own metadata is read separately.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkItem {
-    /// The item's own URL, as the listing gave it (a `music.youtube.com` link keeps that host).
-    /// Empty for an entry the site reports as unavailable (private or removed): the listing gives
-    /// it no address, so it cannot be read or downloaded.
-    pub url: String,
-    /// Title in the flat listing (may be empty).
-    pub title: String,
+struct LinkItem {
+    /// The item's own URL, as the listing gave it. Empty for an entry the site reports as
+    /// unavailable (private or removed): the listing gives it no address.
+    url: String,
     /// Video id (may be empty).
-    pub id: String,
+    id: String,
 }
 
-/// What a link contains.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkListing {
-    /// Set for a playlist link; its items are in list order.
-    pub playlist: Option<PlaylistInfo>,
-    /// The items, in order.
-    pub items: Vec<LinkItem>,
+/// What the flat listing says a link is.
+struct LinkListing {
+    kind: LinkKind,
+    items: Vec<LinkItem>,
 }
 
 /// The fields of `yt-dlp`'s JSON that either call reads. Missing and `null` both read as `None`.
@@ -111,39 +121,129 @@ fn args(flags: &[&str], url: &str) -> Vec<OsString> {
         .collect()
 }
 
-/// List a link: `yt-dlp --dump-single-json --flat-playlist -- <url>` gives the items and, for a
-/// playlist, its name and order. A link that is a single video is a listing of one item and no
-/// playlist. A playlist entry the listing gives no URL for (an unavailable video, or an entry
-/// `yt-dlp` could not read at all) is kept in its place with an empty `url`, so it can be reported.
+/// What a link is and its pages (F5): `yt-dlp --dump-single-json --flat-playlist -- <url>` for
+/// the items and, for a playlist, its name; then each item that is not in `delivered` is read with
+/// `yt-dlp --dump-single-json --no-playlist -- <item url>` when its page is asked for, so a song
+/// can start downloading as soon as it is read.
 ///
 /// # Errors
-/// [`YoutubeError::YtDlpNotFound`], [`YoutubeError::YtDlp`] (with `yt-dlp`'s own reason) or
-/// [`YoutubeError::Listing`] when its answer cannot be read.
-pub async fn list_link(url: &str) -> Result<LinkListing, YoutubeError> {
-    let out = sdl_core::process::run(
-        "yt-dlp",
-        &args(&["--dump-single-json", "--flat-playlist"], url),
-    )
-    .await?;
-    parse_listing(&out)
+/// A notice naming the link when `yt-dlp` cannot list it.
+pub async fn pages(
+    url: &str,
+    delivered: impl IntoIterator<Item = String>,
+) -> Result<Linked, ErrorInfo> {
+    pages_with(crate::ytdlp, url, delivered.into_iter().collect()).await
 }
 
-/// Read one item's own metadata at its turn, with
-/// `yt-dlp --dump-single-json --no-playlist -- <item url>`, as a wanted song: title is `track`,
-/// else `title`; artist is `artist`, else `uploader`; `album`; `duration`; cover is `thumbnail`
-/// (its JPEG or PNG form when it is WebP, see [`cover`]).
-/// The song's source is a link item whose `direct` is [`is_music_link`] of the item's URL (the
-/// extractor name is `youtube` for both hosts, so the host is what tells them apart).
-///
-/// # Errors
-/// As [`list_link`]; a title-less item is [`YoutubeError::Listing`].
-pub async fn read_item(item: &LinkItem) -> Result<WantedSong, YoutubeError> {
-    let out = sdl_core::process::run(
-        "yt-dlp",
-        &args(&["--dump-single-json", "--no-playlist"], &item.url),
-    )
-    .await?;
-    parse_item(&out, item)
+/// [`pages`] over any way of running `yt-dlp`.
+async fn pages_with<F, Fut>(
+    run: F,
+    url: &str,
+    delivered: HashSet<String>,
+) -> Result<Linked, ErrorInfo>
+where
+    F: Fn(Vec<OsString>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Vec<u8>, YoutubeError>> + Send,
+{
+    let listing = run(args(&["--dump-single-json", "--flat-playlist"], url))
+        .await
+        .and_then(|out| parse_listing(&out))
+        .map_err(|error| notice(url, &error))?;
+    Ok(Linked {
+        kind: listing.kind,
+        pages: stream::unfold(
+            (listing.items.into_iter(), run, delivered, false),
+            |(mut items, run, delivered, ended)| async move {
+                if ended {
+                    return None;
+                }
+                let item = items.next()?;
+                let page = if item.url.is_empty() {
+                    Ok(Page {
+                        entries: Vec::new(),
+                        unreadable: 1,
+                    })
+                } else if delivered.contains(&key_of(&item)) {
+                    Ok(Page {
+                        entries: vec![Entry::Delivered(key_of(&item))],
+                        unreadable: 0,
+                    })
+                } else {
+                    read_page(&run, &item).await
+                };
+                let ended = page.is_err();
+                Some((page, (items, run, delivered, ended)))
+            },
+        )
+        .boxed(),
+    })
+}
+
+/// How a song this crate listed is to be got (F3): an item on `music.youtube.com` is its own
+/// source and is fetched directly; every other song, plain `YouTube` included, is matched.
+#[must_use]
+pub fn route(song: &WantedSong) -> Route {
+    match &song.source {
+        SongSource::Link {
+            item_url,
+            direct: true,
+            ..
+        } => Route::Link {
+            url: item_url.clone(),
+        },
+        SongSource::Link { .. } | SongSource::Spotify { .. } => Route::Search,
+    }
+}
+
+/// The key of a listed item (F8), by the same rule as the song it will become.
+fn key_of(item: &LinkItem) -> String {
+    WantedSong {
+        source: SongSource::Link {
+            item_url: item.url.clone(),
+            video_id: item.id.clone(),
+            direct: false,
+        },
+        title: String::new(),
+        artists: Vec::new(),
+        album: None,
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        date: None,
+        isrc: None,
+        duration: None,
+        cover_url: None,
+    }
+    .key()
+    .to_owned()
+}
+
+/// The page of one item: its own metadata, read with
+/// `yt-dlp --dump-single-json --no-playlist -- <item url>`.
+async fn read_page<F, Fut>(run: &F, item: &LinkItem) -> Result<Page, ErrorInfo>
+where
+    F: Fn(Vec<OsString>) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, YoutubeError>>,
+{
+    let song = run(args(&["--dump-single-json", "--no-playlist"], &item.url))
+        .await
+        .and_then(|out| parse_item(&out, item))
+        .map_err(|error| notice(&item.url, &error))?;
+    Ok(Page {
+        entries: vec![Entry::Wanted(Box::new(song))],
+        unreadable: 0,
+    })
+}
+
+/// The notice for a link or an item of it that could not be read.
+fn notice(url: &str, error: &YoutubeError) -> ErrorInfo {
+    ErrorInfo {
+        message: format!("{url} could not be read: {error}"),
+        advice: match error {
+            YoutubeError::YtDlpNotFound => "Install yt-dlp and try again.".to_owned(),
+            _ => "Check the link and try again.".to_owned(),
+        },
+    }
 }
 
 fn parse_json(bytes: &[u8]) -> Result<Json, YoutubeError> {
@@ -159,10 +259,9 @@ fn parse_listing(bytes: &[u8]) -> Result<LinkListing, YoutubeError> {
             .or_else(|| text(json.url))
             .ok_or_else(|| YoutubeError::Listing("the link has no address".to_owned()))?;
         return Ok(LinkListing {
-            playlist: None,
+            kind: LinkKind::Song,
             items: vec![LinkItem {
                 url,
-                title: json.title.unwrap_or_default(),
                 id: json.id.unwrap_or_default(),
             }],
         });
@@ -179,13 +278,12 @@ fn parse_listing(bytes: &[u8]) -> Result<LinkListing, YoutubeError> {
                 url: text(entry.url)
                     .or_else(|| text(entry.webpage_url))
                     .unwrap_or_default(),
-                title: entry.title.unwrap_or_default(),
                 id: entry.id.unwrap_or_default(),
             }
         })
         .collect();
     Ok(LinkListing {
-        playlist: Some(PlaylistInfo { name, id }),
+        kind: LinkKind::Playlist { name, id },
         items,
     })
 }
@@ -221,8 +319,7 @@ fn parse_item(bytes: &[u8], item: &LinkItem) -> Result<WantedSong, YoutubeError>
 
 /// Whether `url` is a `music.youtube.com` link: such an item is its own source and downloads
 /// without matching. Every other link, plain `YouTube` included, is matched (F3).
-#[must_use]
-pub fn is_music_link(url: &str) -> bool {
+fn is_music_link(url: &str) -> bool {
     Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(|host| host == "music.youtube.com"))
@@ -231,6 +328,9 @@ pub fn is_music_link(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -238,7 +338,6 @@ mod tests {
     fn item(url: &str) -> LinkItem {
         LinkItem {
             url: url.to_owned(),
-            title: String::new(),
             id: "listed".to_owned(),
         }
     }
@@ -252,60 +351,349 @@ mod tests {
         assert!(!is_music_link("not a url"));
     }
 
-    #[test]
-    fn a_playlist_keeps_its_name_and_order() -> TestResult {
-        let json = br#"{"_type":"playlist","id":"PL1","title":"Road trip","entries":[
-            {"url":"https://music.youtube.com/watch?v=b","title":"B","id":"b"},
-            null,
-            {"url":null,"title":"[Private video]","id":"p"},
-            {"url":"https://music.youtube.com/watch?v=a","title":"A","id":"a"}]}"#;
-        let listing = parse_listing(json)?;
+    /// A stand-in for `yt-dlp`: answers each command by the address it ends with, from recorded
+    /// output, and remembers the commands it was given.
+    #[derive(Clone, Default)]
+    struct Recorded {
+        answers: Arc<HashMap<String, String>>,
+        commands: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Recorded {
+        fn new(answers: &[(&str, &str)]) -> Self {
+            Self {
+                answers: Arc::new(
+                    answers
+                        .iter()
+                        .map(|(url, json)| ((*url).to_owned(), (*json).to_owned()))
+                        .collect(),
+                ),
+                commands: Arc::default(),
+            }
+        }
+
+        fn run(
+            &self,
+            args: &[OsString],
+        ) -> impl Future<Output = Result<Vec<u8>, YoutubeError>> + Send + use<> {
+            let words: Vec<String> = args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let answer = words
+                .last()
+                .and_then(|url| self.answers.get(url))
+                .cloned()
+                .ok_or_else(|| YoutubeError::YtDlp("no recorded answer".to_owned()));
+            if let Ok(mut commands) = self.commands.lock() {
+                commands.push(words);
+            }
+            async move { answer.map(String::into_bytes) }
+        }
+
+        fn commands(&self) -> Vec<Vec<String>> {
+            self.commands.lock().map(|c| c.clone()).unwrap_or_default()
+        }
+    }
+
+    async fn pages_of(linked: Linked) -> Result<Vec<Page>, String> {
+        let all: Vec<Result<Page, ErrorInfo>> = linked.pages.collect().await;
+        all.into_iter()
+            .map(|page| page.map_err(|error| error.message))
+            .collect()
+    }
+
+    fn link_song(title: &str, artist: &str, id: &str, url: &str, direct: bool) -> WantedSong {
+        WantedSong {
+            source: SongSource::Link {
+                item_url: url.to_owned(),
+                video_id: id.to_owned(),
+                direct,
+            },
+            title: title.to_owned(),
+            artists: vec![artist.to_owned()],
+            album: None,
+            album_artist: None,
+            track_number: None,
+            disc_number: None,
+            date: None,
+            isrc: None,
+            duration: None,
+            cover_url: None,
+        }
+    }
+
+    fn one(song: WantedSong) -> Page {
+        Page {
+            entries: vec![Entry::Wanted(Box::new(song))],
+            unreadable: 0,
+        }
+    }
+
+    const PLAYLIST: &str = r#"{"_type":"playlist","id":"PL1","title":"Road trip","entries":[
+        {"url":"https://music.youtube.com/watch?v=b","title":"B","id":"b"},
+        {"url":"https://music.youtube.com/watch?v=a","title":"A","id":"a"}]}"#;
+    const ITEM_B: &str = r#"{"id":"b","title":"B","uploader":"Chan","webpage_url":"https://music.youtube.com/watch?v=b"}"#;
+    const ITEM_A: &str = r#"{"id":"a","title":"A","uploader":"Chan","webpage_url":"https://music.youtube.com/watch?v=a"}"#;
+
+    #[tokio::test]
+    async fn a_playlist_link_gives_its_name_and_one_page_per_item_in_order() -> TestResult {
+        let tool = Recorded::new(&[
+            ("https://music.youtube.com/playlist?list=PL1", PLAYLIST),
+            ("https://music.youtube.com/watch?v=b", ITEM_B),
+            ("https://music.youtube.com/watch?v=a", ITEM_A),
+        ]);
+        let run = tool.clone();
+        let linked = pages_with(
+            move |args| run.run(&args),
+            "https://music.youtube.com/playlist?list=PL1",
+            HashSet::new(),
+        )
+        .await
+        .map_err(|error| error.message)?;
         assert_eq!(
-            listing.playlist,
-            Some(PlaylistInfo {
-                name: "Road trip".into(),
-                id: "PL1".into()
-            })
+            linked.kind,
+            LinkKind::Playlist {
+                name: "Road trip".to_owned(),
+                id: "PL1".to_owned()
+            }
         );
-        let urls: Vec<&str> = listing.items.iter().map(|i| i.url.as_str()).collect();
+        let pages = pages_of(linked).await?;
         assert_eq!(
-            urls,
+            pages,
             [
-                "https://music.youtube.com/watch?v=b",
-                "",
-                "",
-                "https://music.youtube.com/watch?v=a"
-            ],
-            "unavailable entries keep their place with no address"
+                one(link_song(
+                    "B",
+                    "Chan",
+                    "b",
+                    "https://music.youtube.com/watch?v=b",
+                    true
+                )),
+                one(link_song(
+                    "A",
+                    "Chan",
+                    "a",
+                    "https://music.youtube.com/watch?v=a",
+                    true
+                )),
+            ]
         );
         assert_eq!(
-            listing.items.get(2).map(|i| i.title.as_str()),
-            Some("[Private video]")
+            tool.commands().first().map(Vec::as_slice),
+            Some(
+                [
+                    "--dump-single-json",
+                    "--flat-playlist",
+                    "--",
+                    "https://music.youtube.com/playlist?list=PL1"
+                ]
+                .map(String::from)
+                .as_slice()
+            )
         );
         Ok(())
     }
 
-    #[test]
-    fn a_playlist_without_a_title_is_named_by_its_id() -> TestResult {
-        let listing =
-            parse_listing(br#"{"_type":"playlist","id":"PL1","title":" ","entries":[]}"#)?;
-        assert_eq!(listing.playlist.map(|p| p.name), Some("PL1".to_owned()));
-        assert_eq!(listing.items, Vec::new());
+    #[tokio::test]
+    async fn an_item_already_delivered_is_listed_by_its_key_alone_and_not_read() -> TestResult {
+        let url = "https://music.youtube.com/playlist?list=PL1";
+        let tool = Recorded::new(&[
+            (url, PLAYLIST),
+            ("https://music.youtube.com/watch?v=b", ITEM_B),
+            ("https://music.youtube.com/watch?v=a", ITEM_A),
+        ]);
+        let run = tool.clone();
+        let delivered = HashSet::from(["b".to_owned()]);
+        let linked = pages_with(move |args| run.run(&args), url, delivered)
+            .await
+            .map_err(|error| error.message)?;
+        let pages = pages_of(linked).await?;
+        assert_eq!(
+            pages,
+            [
+                Page {
+                    entries: vec![Entry::Delivered("b".to_owned())],
+                    unreadable: 0,
+                },
+                one(link_song(
+                    "A",
+                    "Chan",
+                    "a",
+                    "https://music.youtube.com/watch?v=a",
+                    true
+                )),
+            ]
+        );
+        let read: Vec<String> = tool
+            .commands()
+            .iter()
+            .filter_map(|command| command.last().cloned())
+            .collect();
+        assert_eq!(
+            read,
+            [url, "https://music.youtube.com/watch?v=a"],
+            "the delivered item's own metadata is never asked for"
+        );
         Ok(())
     }
 
-    #[test]
-    fn a_single_video_is_one_item_with_the_address_as_typed() -> TestResult {
-        let json = br#"{"_type":"video","id":"v","title":"T",
-            "webpage_url":"https://www.youtube.com/watch?v=v",
-            "original_url":"https://music.youtube.com/watch?v=v"}"#;
-        let listing = parse_listing(json)?;
-        assert_eq!(listing.playlist, None);
-        assert_eq!(listing.items.len(), 1);
+    #[tokio::test]
+    async fn an_entry_reported_unavailable_is_left_out_and_counted_as_unreadable() -> TestResult {
+        let url = "https://music.youtube.com/playlist?list=PL1";
+        let listing = r#"{"_type":"playlist","id":"PL1","title":"Mix","entries":[
+            {"url":null,"title":"[Private video]","id":"p"},
+            null,
+            {"url":"https://music.youtube.com/watch?v=a","title":"A","id":"a"}]}"#;
+        let tool = Recorded::new(&[
+            (url, listing),
+            ("https://music.youtube.com/watch?v=a", ITEM_A),
+        ]);
+        let run = tool.clone();
+        let linked = pages_with(move |args| run.run(&args), url, HashSet::new())
+            .await
+            .map_err(|error| error.message)?;
+        let unreadable = Page {
+            entries: Vec::new(),
+            unreadable: 1,
+        };
         assert_eq!(
-            listing.items.first().map(|i| i.url.as_str()),
-            Some("https://music.youtube.com/watch?v=v")
+            pages_of(linked).await?,
+            [
+                unreadable.clone(),
+                unreadable,
+                one(link_song(
+                    "A",
+                    "Chan",
+                    "a",
+                    "https://music.youtube.com/watch?v=a",
+                    true
+                )),
+            ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_items_own_metadata_becomes_a_wanted_song_as_f5_maps_it() -> TestResult {
+        let url = "https://www.youtube.com/watch?v=v";
+        let playlist = r#"{"_type":"playlist","id":"PL","title":"L","entries":[
+            {"url":"https://www.youtube.com/watch?v=v","id":"v"},
+            {"url":"https://www.youtube.com/watch?v=w","id":"w"}]}"#;
+        let first = r#"{"id":"v","track":"Song","title":"Song (Official Video)","artist":"Band",
+            "uploader":"BandVEVO","album":"Album","duration":213.4,
+            "thumbnail":"https://i.ytimg.com/vi_webp/v/maxresdefault.webp",
+            "thumbnails":[{"url":"https://i.ytimg.com/vi/v/hqdefault.jpg"},
+                {"url":"https://i.ytimg.com/vi/v/maxresdefault.jpg"},
+                {"url":"https://i.ytimg.com/vi_webp/v/maxresdefault.webp"}],
+            "webpage_url":"https://www.youtube.com/watch?v=v"}"#;
+        let second = r#"{"id":"w","title":"Some Video","track":"","artist":null,"uploader":"Channel",
+            "thumbnail":"https://i/w.webp","webpage_url":"https://www.youtube.com/watch?v=w"}"#;
+        // Recorded answers by address: the listing, then each item.
+        let answers = Recorded {
+            answers: Arc::new(HashMap::from([
+                (
+                    "https://www.youtube.com/playlist?list=PL".to_owned(),
+                    playlist.to_owned(),
+                ),
+                (url.to_owned(), first.to_owned()),
+                (
+                    "https://www.youtube.com/watch?v=w".to_owned(),
+                    second.to_owned(),
+                ),
+            ])),
+            commands: Arc::default(),
+        };
+        let linked = pages_with(
+            move |args| answers.run(&args),
+            "https://www.youtube.com/playlist?list=PL",
+            HashSet::new(),
+        )
+        .await
+        .map_err(|error| error.message)?;
+        let pages = pages_of(linked).await?;
+        let wanted = |song: WantedSong| Entry::Wanted(Box::new(song));
+        let expected_first = WantedSong {
+            album: Some("Album".to_owned()),
+            duration: Some(Duration::from_secs(213)),
+            cover_url: Some("https://i.ytimg.com/vi/v/maxresdefault.jpg".to_owned()),
+            ..link_song("Song", "Band", "v", url, false)
+        };
+        let expected_second = WantedSong {
+            cover_url: Some("https://i/w.webp".to_owned()),
+            ..link_song(
+                "Some Video",
+                "Channel",
+                "w",
+                "https://www.youtube.com/watch?v=w",
+                false,
+            )
+        };
+        assert_eq!(
+            pages,
+            [
+                Page {
+                    entries: vec![wanted(expected_first)],
+                    unreadable: 0
+                },
+                Page {
+                    entries: vec![wanted(expected_second)],
+                    unreadable: 0
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_music_youtube_item_is_fetched_directly_and_every_other_item_is_matched() -> TestResult
+    {
+        let url = "https://www.youtube.com/playlist?list=PL";
+        let listing = r#"{"_type":"playlist","id":"PL","title":"Mix","entries":[
+            {"url":"https://music.youtube.com/watch?v=m","id":"m"},
+            {"url":"https://www.youtube.com/watch?v=y","id":"y"}]}"#;
+        let music = r#"{"id":"m","title":"M","webpage_url":"https://music.youtube.com/watch?v=m"}"#;
+        let plain = r#"{"id":"y","title":"Y","webpage_url":"https://www.youtube.com/watch?v=y"}"#;
+        let tool = Recorded::new(&[
+            (url, listing),
+            ("https://music.youtube.com/watch?v=m", music),
+            ("https://www.youtube.com/watch?v=y", plain),
+        ]);
+        let linked = pages_with(move |args| tool.run(&args), url, HashSet::new())
+            .await
+            .map_err(|error| error.message)?;
+        let routes: Vec<Route> = pages_of(linked)
+            .await?
+            .iter()
+            .flat_map(|page| &page.entries)
+            .filter_map(|entry| match entry {
+                Entry::Wanted(song) => Some(route(song)),
+                Entry::Delivered(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                Route::Link {
+                    url: "https://music.youtube.com/watch?v=m".to_owned()
+                },
+                Route::Search,
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_single_link_gives_one_song() -> TestResult {
+        let url = "https://music.youtube.com/watch?v=b";
+        let video = r#"{"_type":"video","id":"b","title":"B","webpage_url":"https://music.youtube.com/watch?v=b","original_url":"https://music.youtube.com/watch?v=b"}"#;
+        let tool = Recorded::new(&[(url, video)]);
+        let linked = pages_with(move |args| tool.run(&args), url, HashSet::new())
+            .await
+            .map_err(|error| error.message)?;
+        assert_eq!(linked.kind, LinkKind::Song);
+        let pages = pages_of(linked).await?;
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages.first().map(|page| page.entries.len()), Some(1));
         Ok(())
     }
 
