@@ -19,3 +19,4 @@ tokio = { workspace = true, features = ["fs", "rt", "sync"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tempfile.workspace = true
+sdl-library = { workspace = true, features = ["testkit"] }

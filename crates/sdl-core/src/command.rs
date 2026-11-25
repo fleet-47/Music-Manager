@@ -1,20 +1,9 @@
-//! What the screen asks of the pipeline (F11), and the Destinations form's conversation.
+//! What the screen asks of the pipeline (F11).
 
 use crate::{Destination, DestinationChoice, Device, LibraryId, ReviewChoice, SongId, SourceId};
 
-/// A request for something a form offers before it can be answered (F10, F11).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Offer {
-    /// The players, mounted or not. Answered with `EventKind::Devices`.
-    Devices,
-    /// The playlists of the chosen library. Answered with `EventKind::Playlists`.
-    Playlists,
-    /// The top-level folders of a player. Answered with `EventKind::Folders`.
-    Folders(Device),
-}
-
-/// What the Destinations form answers: a destination and what is sent there. The pipeline replies
-/// with a plan (`EventKind::Plan`).
+/// The destination and choices the Destinations form has on show. Sending them asks the pipeline
+/// for a plan (F10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DestinationAnswer {
     /// Where the music goes.
@@ -32,11 +21,17 @@ pub struct ImportChoice {
     pub folders: Vec<String>,
 }
 
-/// One message from the screen to the pipeline.
+/// One message from the screen to the pipeline: every command F11 lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open the Sources form: sign in, then send the lists.
+    /// Open the Sources form.
     OpenSources,
+    /// Close the Sources form.
+    CloseSources,
+    /// Continue to the browser sign-in.
+    ContinueSignIn,
+    /// Cancel the browser sign-in.
+    CancelSignIn,
     /// Start a sources sync with the ticked sources and the import choice.
     StartSourcesSync {
         /// The ticked sources.
@@ -46,8 +41,16 @@ pub enum Command {
     },
     /// Add pasted links.
     AddLinks(Vec<String>),
+    /// Open Review, for one source's held songs or for all of them.
+    OpenReview(Option<SourceId>),
+    /// Close Review.
+    CloseReview,
     /// Apply review choices.
     ApplyReview(Vec<(SongId, ReviewChoice)>),
+    /// Open the attention list.
+    OpenAttention,
+    /// Close the attention list.
+    CloseAttention,
     /// Pause downloads: songs in hand go back to wanted.
     PauseDownloads,
     /// Resume downloads.
@@ -58,18 +61,22 @@ pub enum Command {
     ChooseLibrary(LibraryId),
     /// Make a library by this name.
     MakeLibrary(String),
-    /// A form asks for something before it can be answered.
-    Offer(Offer),
-    /// The Destinations form's answer, which asks for a plan.
-    Answer(DestinationAnswer),
-    /// Go: start the planned sync out, or continue to the browser sign-in.
-    Go,
-    /// Leave the form without starting.
-    Cancel,
+    /// Open the Destinations form.
+    OpenDestinations,
+    /// Close the Destinations form.
+    CloseDestinations,
+    /// The destination and choices on show, which asks for a plan.
+    ShowDestination(DestinationAnswer),
+    /// Start the planned sync out.
+    StartSyncOut,
     /// Stop the sync out; the file in hand is finished.
     StopSyncOut,
     /// Eject this player.
     Eject(Device),
+    /// Keep the offered player mounted.
+    KeepMounted,
+    /// Dismiss the oldest notice.
+    DismissNotice,
     /// Install the missing tools.
     InstallTools,
     /// Quit.

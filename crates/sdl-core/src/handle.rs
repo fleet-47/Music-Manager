@@ -1,48 +1,41 @@
-//! The two sides of the pipeline handle (F11).
+//! The two ends of the pipeline handle (F11): commands one way, the state the other.
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
-use crate::{Command, Event, Snapshot};
+use crate::{Command, State};
 
-/// The screen's side: send commands, receive events, read the latest snapshot.
+/// The screen's side: send commands, watch the state.
 #[derive(Debug)]
 pub struct ScreenHandle {
     /// Commands to the pipeline.
     pub commands: UnboundedSender<Command>,
-    /// Events from the pipeline.
-    pub events: UnboundedReceiver<Event>,
-    /// The latest snapshot.
-    pub snapshot: watch::Receiver<Snapshot>,
+    /// The latest state.
+    pub state: watch::Receiver<State>,
 }
 
-/// The pipeline's side: receive commands, send events, publish snapshots.
+/// The pipeline's side: receive commands, publish the state.
 #[derive(Debug)]
 pub struct PipelineHandle {
     /// Commands from the screen.
     pub commands: UnboundedReceiver<Command>,
-    /// Events to the screen.
-    pub events: UnboundedSender<Event>,
-    /// Publishes the snapshot.
-    pub snapshot: watch::Sender<Snapshot>,
+    /// Publishes the state.
+    pub state: watch::Sender<State>,
 }
 
-/// Make the two sides of the handle. The snapshot starts as [`Snapshot::default`].
+/// Make the two sides of the handle. The state starts as [`State::default`].
 #[must_use]
 pub fn connect() -> (ScreenHandle, PipelineHandle) {
     let (command_tx, command_rx) = unbounded_channel();
-    let (event_tx, event_rx) = unbounded_channel();
-    let (snapshot_tx, snapshot_rx) = watch::channel(Snapshot::default());
+    let (state_tx, state_rx) = watch::channel(State::default());
     (
         ScreenHandle {
             commands: command_tx,
-            events: event_rx,
-            snapshot: snapshot_rx,
+            state: state_rx,
         },
         PipelineHandle {
             commands: command_rx,
-            events: event_tx,
-            snapshot: snapshot_tx,
+            state: state_tx,
         },
     )
 }

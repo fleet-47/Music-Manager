@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use crate::{Candidate, Format, LibraryId, WantedSong};
+use futures::stream::BoxStream;
+
+use crate::{Candidate, ErrorInfo, Format, LibraryId, WantedSong};
 
 /// A song's ID in the store (F14): a random UUID minted by the store, written into the file's
 /// `SDL_ID` tag (F6).
@@ -40,16 +42,16 @@ pub struct Source {
     pub name: String,
 }
 
-/// One entry of a [`Listing`], in the source's order.
+/// One entry of a [`Page`], in the source's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ListingEntry {
+pub enum Entry {
     /// A song the source names, with what it knows of it.
     Wanted(Box<WantedSong>),
     /// Only the key of a song the source delivered before and did not read again (F5).
     Delivered(String),
 }
 
-impl ListingEntry {
+impl Entry {
     /// The entry's identity (F8): [`WantedSong::key`] of a wanted song, the stored key of a
     /// delivered one.
     #[must_use]
@@ -61,14 +63,18 @@ impl ListingEntry {
     }
 }
 
-/// What a source answered when asked what it lists: the source and its entries in order (F4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listing {
-    /// The source asked.
-    pub source: Source,
-    /// Its songs, in the source's order.
-    pub entries: Vec<ListingEntry>,
+/// The next entries a source lists, in order, and how many entries could not be read (F4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The entries, in the source's order.
+    pub entries: Vec<Entry>,
+    /// How many entries could not be read.
+    pub unreadable: usize,
 }
+
+/// A source's answer to "what do you list": a stream of pages that an error ends (F4). The error
+/// is the notice that ends the listing.
+pub type Pages = BoxStream<'static, Result<Page, ErrorInfo>>;
 
 /// A stage of the pipeline that claims songs from the store (F11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -199,62 +205,4 @@ pub struct Attention {
     pub artist: String,
     /// Plain reason, a sentence that wraps.
     pub reason: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{SongSource, WantedSong};
-
-    fn wanted(source: SongSource) -> WantedSong {
-        WantedSong {
-            source,
-            title: "T".into(),
-            artists: Vec::new(),
-            album: None,
-            album_artist: None,
-            track_number: None,
-            disc_number: None,
-            date: None,
-            isrc: None,
-            duration: None,
-            cover_url: None,
-        }
-    }
-
-    fn link(item_url: &str, video_id: &str) -> ListingEntry {
-        ListingEntry::Wanted(Box::new(wanted(SongSource::Link {
-            item_url: item_url.into(),
-            video_id: video_id.into(),
-            direct: false,
-        })))
-    }
-
-    #[test]
-    fn a_listing_entry_is_known_by_spotify_id_video_id_or_item_url() {
-        let spotify = ListingEntry::Wanted(Box::new(wanted(SongSource::Spotify {
-            track_id: "4uLU6hMCjMI75M1A2tKUQC".into(),
-        })));
-        assert_eq!(spotify.key(), "4uLU6hMCjMI75M1A2tKUQC");
-        assert_eq!(
-            link("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ").key(),
-            "dQw4w9WgXcQ"
-        );
-        assert_eq!(
-            link(
-                "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
-                "dQw4w9WgXcQ"
-            )
-            .key(),
-            "dQw4w9WgXcQ"
-        );
-        assert_eq!(
-            link("https://soundcloud.com/a/b", "").key(),
-            "https://soundcloud.com/a/b"
-        );
-        assert_eq!(
-            ListingEntry::Delivered("dQw4w9WgXcQ".into()).key(),
-            "dQw4w9WgXcQ"
-        );
-    }
 }

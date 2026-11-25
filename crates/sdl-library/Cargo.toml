@@ -13,6 +13,10 @@ reqwest.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
+[features]
+# The test helpers, for this crate's tests and for the crates that test through it.
+testkit = []
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

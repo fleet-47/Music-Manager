@@ -4114,6 +4114,7 @@ dependencies = [
 name = "sdl-tasks"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "sdl-core",
  "sdl-devices",
  "sdl-library",
@@ -4130,6 +4131,7 @@ dependencies = [
 name = "sdl-youtube"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "innertube-rs",
  "sdl-core",
  "serde",

@@ -1,0 +1,49 @@
+//! The scratch area (H7): `<music_root>/.sdl-tmp/`, the one place temp folders are made.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+/// The area's name under the music root. It starts with a dot, so it is never a library (F12).
+const AREA: &str = ".sdl-tmp";
+
+/// A temp folder inside the scratch area that removes itself when dropped. The area is removed
+/// when the last folder goes: dropping removes the area too if nothing else is in it.
+#[derive(Debug)]
+pub struct ScratchFolder {
+    folder: Option<TempDir>,
+    path: PathBuf,
+    area: PathBuf,
+}
+
+impl ScratchFolder {
+    /// Make a new temp folder under `<music_root>/.sdl-tmp/`, making the area when it is not there.
+    ///
+    /// # Errors
+    /// The area or the folder could not be made.
+    pub fn new(music_root: &Path) -> io::Result<Self> {
+        let area = music_root.join(AREA);
+        std::fs::create_dir_all(&area)?;
+        let folder = TempDir::new_in(&area)?;
+        Ok(Self {
+            path: folder.path().to_owned(),
+            folder: Some(folder),
+            area,
+        })
+    }
+
+    /// The folder's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ScratchFolder {
+    fn drop(&mut self) {
+        drop(self.folder.take());
+        // Fails while another folder is in the area, which is the point.
+        drop(std::fs::remove_dir(&self.area));
+    }
+}

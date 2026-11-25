@@ -1,7 +1,13 @@
-//! The snapshot (F11): one value holding everything the home screen shows for the chosen library.
-//! The runner publishes it over a `tokio::sync::watch` channel; the screen only reads it.
+//! The state (F11): one value holding everything the home screen shows for the chosen library.
+//! The runner publishes it over a `tokio::sync::watch` channel; the screen only reads it. Large
+//! lists are `Arc<[T]>`, so cloning a state shares them.
 
-use crate::{Destination, Format, LibraryId, SourceKind};
+use std::sync::Arc;
+
+use crate::{
+    Attention, Destination, Device, ErrorInfo, Format, HeldSong, LibraryId, ListChoice,
+    PlanSummary, SignInState, SourceId, SourceKind, WantedSong,
+};
 
 /// A library and the songs it holds (F12).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,19 +33,32 @@ pub struct SourceCounts {
     pub queued: u64,
 }
 
+impl SourceCounts {
+    /// The songs the four counts add up to.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.downloaded
+            .saturating_add(self.held)
+            .saturating_add(self.failed)
+            .saturating_add(self.queued)
+    }
+}
+
 /// One line of the Sources card: a source and how far its songs are (F1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLine {
+    /// The source's ID.
+    pub id: SourceId,
     /// What kind of source it is.
     pub kind: SourceKind,
     /// Its name.
     pub name: String,
-    /// The songs it names.
-    pub songs: u64,
-    /// Of those, downloaded.
-    pub downloaded: u64,
-    /// Of those, held for review.
-    pub held: u64,
+    /// The songs it names, by state.
+    pub counts: SourceCounts,
+    /// When it was last synced (seconds since the Unix epoch).
+    pub last_sync: Option<u64>,
+    /// Whether it is being listed now.
+    pub being_listed: bool,
 }
 
 /// The Sources card (F1).
@@ -48,21 +67,18 @@ pub struct SourcesCard {
     /// Songs by state.
     pub counts: SourceCounts,
     /// One line per ticked source.
-    pub lines: Vec<SourceLine>,
-    /// What its worker is doing now (`Listing Liked Songs`, the song in hand).
-    pub doing: Option<String>,
+    pub lines: Arc<[SourceLine]>,
+    /// The songs the download stage has in hand.
+    pub in_hand: Vec<WantedSong>,
+    /// Whether downloads are paused.
+    pub downloads_paused: bool,
 }
 
 impl SourcesCard {
     /// The card's total: the songs the ticked sources name, which is its four counts added.
     #[must_use]
-    pub fn total(&self) -> u64 {
-        let counts = &self.counts;
-        counts
-            .downloaded
-            .saturating_add(counts.held)
-            .saturating_add(counts.failed)
-            .saturating_add(counts.queued)
+    pub const fn total(&self) -> u64 {
+        self.counts.total()
     }
 }
 
@@ -82,8 +98,8 @@ pub struct LibraryGenres {
 pub struct LibraryCard {
     /// Songs by genre state.
     pub genres: LibraryGenres,
-    /// What the genre worker is doing now.
-    pub doing: Option<String>,
+    /// The song the genre stage has in hand.
+    pub in_hand: Option<WantedSong>,
 }
 
 impl LibraryCard {
@@ -134,11 +150,11 @@ impl DestinationLine {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DestinationsCard {
     /// Each known player and folder.
-    pub lines: Vec<DestinationLine>,
+    pub lines: Arc<[DestinationLine]>,
     /// Songs of the library waiting for a genre.
     pub waiting_for_genre: u64,
-    /// What a sync out is doing now.
-    pub doing: Option<String>,
+    /// Whether a sync out runs.
+    pub sync_out_running: bool,
 }
 
 /// A tool the pipeline runs (F13).
@@ -170,21 +186,69 @@ pub struct ToolsStatus {
     pub install: Option<InstallOutcome>,
 }
 
+/// The Sources form while it is open (F4): the sign-in step and the lists to tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcesForm {
+    /// Where the sign-in is.
+    pub sign_in: SignInState,
+    /// Liked Songs, each owned playlist and each saved link playlist, with counts.
+    pub lists: Arc<[ListChoice]>,
+}
+
+/// The plan of a destination's sync as the Destinations form shows it (F10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanStatus {
+    /// It is being worked out.
+    Working,
+    /// It is ready.
+    Ready(PlanSummary),
+}
+
+/// The Destinations form while it is open (F10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationsForm {
+    /// The playlists of the chosen library, by file stem.
+    pub playlists: Arc<[String]>,
+    /// A player's top-level folders.
+    pub folders: Arc<[String]>,
+    /// The plan for the destination and choices on show; `None` before one is asked for.
+    pub plan: Option<PlanStatus>,
+}
+
+/// The songs of Review or of the attention list while it is open (F1, F8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SongList {
+    /// Review: held songs with candidates.
+    Review(Arc<[HeldSong]>),
+    /// The attention list: held and failed songs with reasons.
+    Attention(Arc<[Attention]>),
+}
+
 /// Everything the home screen shows for the chosen library (F11).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct State {
     /// The chosen library.
     pub chosen: LibraryId,
     /// The libraries and their song totals.
-    pub libraries: Vec<LibrarySummary>,
+    pub libraries: Arc<[LibrarySummary]>,
+    /// The players plugged in right now, mounted or not.
+    pub players: Arc<[Device]>,
     /// The Sources card.
     pub sources: SourcesCard,
     /// The Library card.
     pub library: LibraryCard,
     /// The Destinations card.
     pub destinations: DestinationsCard,
-    /// Whether downloads are paused.
-    pub downloads_paused: bool,
     /// The tools check.
     pub tools: ToolsStatus,
+    /// The Sources form, while open.
+    pub sources_form: Option<SourcesForm>,
+    /// The Destinations form, while open.
+    pub destinations_form: Option<DestinationsForm>,
+    /// Review's or the attention list's songs, while open.
+    pub songs_open: Option<SongList>,
+    /// The player offered for eject.
+    pub eject: Option<Device>,
+    /// The notices, oldest first.
+    pub notices: Vec<ErrorInfo>,
 }
