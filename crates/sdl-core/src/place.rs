@@ -18,10 +18,6 @@ use crate::{Format, Library, WantedSong};
 /// Folder of songs that have no album.
 pub const SINGLES: &str = "Singles";
 
-/// Name of the temp directory under the music root. A dot name, so the library never lists it and
-/// device sync never copies it.
-const TMP_DIR: &str = ".sdl-tmp";
-
 /// Longest path component, in bytes.
 const COMPONENT_MAX: usize = 150;
 
@@ -65,28 +61,38 @@ fn component_or(name: &str, fallback_id: &str) -> String {
     }
 }
 
-/// Where a song lives, apart from its extension: a library's root, an artist folder, an album folder and a
-/// file stem. Two wanted songs with equal places are the same song for the library.
+/// Where a song's file is, apart from its extension: a library's root and a path under it with
+/// no extension. The one type for it (F7): made from names for a song not yet there
+/// ([`Place::of`], [`Place::new`]: artist folder, album folder, title), or from the real path of a
+/// file found on disk ([`Place::at`], any depth). Two wanted songs with equal places are the
+/// same song for the library.
 ///
-/// Invariant: the three components are single path components, never empty unless the song's
-/// ID was empty too, and never start with a dot.
+/// Invariant: the path under the root has at least one component, and a place made from names has
+/// exactly three, each a single component that is never empty unless the song's ID was empty too
+/// and never starts with a dot.
 ///
 /// Two places that differ only in letter case are equal and hash alike (F7); each keeps the case it
 /// was made with for its paths.
 #[derive(Debug, Clone)]
 pub struct Place {
     root: PathBuf,
-    artist: String,
-    album: String,
+    /// The folders under the root, without the file.
+    folders: PathBuf,
     stem: String,
+}
+
+impl Place {
+    fn folded(&self) -> (String, String) {
+        (
+            self.folders.to_string_lossy().to_lowercase(),
+            self.stem.to_lowercase(),
+        )
+    }
 }
 
 impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root
-            && self.artist.to_lowercase() == other.artist.to_lowercase()
-            && self.album.to_lowercase() == other.album.to_lowercase()
-            && self.stem.to_lowercase() == other.stem.to_lowercase()
+        self.root == other.root && self.folded() == other.folded()
     }
 }
 
@@ -95,9 +101,7 @@ impl Eq for Place {}
 impl std::hash::Hash for Place {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.root.hash(state);
-        self.artist.to_lowercase().hash(state);
-        self.album.to_lowercase().hash(state);
-        self.stem.to_lowercase().hash(state);
+        self.folded().hash(state);
     }
 }
 
@@ -137,9 +141,32 @@ impl Place {
         };
         Self {
             root: library.root().to_path_buf(),
-            artist: component_or(artist, fallback_id),
-            album,
+            folders: PathBuf::from(component_or(artist, fallback_id)).join(album),
             stem: component_or(title, fallback_id),
+        }
+    }
+
+    /// The place of a real file of `library`, from its path relative to the library's folder
+    /// (`A/Al/one.opus`, `Unsorted/Old/sub/x.mp3`, `Loose.m4a`): the path as it is, at any depth,
+    /// less an audio extension. A path given without an audio extension (what
+    /// [`Place::relative_stem`] gave) is taken whole. Nothing is made safe: the file is there.
+    #[must_use]
+    pub fn at(library: &Library, relative: &Path) -> Self {
+        let name = relative
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = if is_audio_file(relative) {
+            relative
+                .file_stem()
+                .map_or_else(|| name.clone(), |stem| stem.to_string_lossy().into_owned())
+        } else {
+            name
+        };
+        Self {
+            root: library.root().to_path_buf(),
+            folders: relative.parent().map(Path::to_path_buf).unwrap_or_default(),
+            stem,
         }
     }
 
@@ -159,21 +186,25 @@ impl Place {
         &self.stem
     }
 
-    /// `<root>/<artist>/<album>`.
+    /// The folder the file is in: `<root>/<artist>/<album>` for a place made from names.
     #[must_use]
     pub fn dir(&self) -> PathBuf {
-        self.root.join(&self.artist).join(&self.album)
+        self.root.join(&self.folders)
+    }
+
+    /// The path under the root with no extension (`<artist>/<album>/<stem>`): what the store
+    /// keeps for a song, and what [`Place::at`] takes back.
+    #[must_use]
+    pub fn relative_stem(&self) -> PathBuf {
+        self.folders.join(&self.stem)
     }
 
     /// `<artist>/<album>/<stem>.<ext>`, relative to the root: the line of a playlist file and
     /// the path under a device's `Music` folder.
     #[must_use]
     pub fn relative(&self, format: Format) -> PathBuf {
-        PathBuf::from(&self.artist).join(&self.album).join(format!(
-            "{}.{}",
-            self.stem,
-            format.extension()
-        ))
+        self.folders
+            .join(format!("{}.{}", self.stem, format.extension()))
     }
 
     /// `<root>/<artist>/<album>/<stem>.<ext>`.
@@ -213,12 +244,21 @@ impl Place {
 
 /// The files of `library` (F7): every `.opus`, `.mp3` and `.m4a` file under the library's folder
 /// at any depth, skipping any file or folder whose name starts with a dot, sorted by path.
-/// Symbolic links inside the library are not followed; the library's folder itself may be one. A
-/// missing library folder is an empty library.
+/// Symbolic links inside the library are not followed; the library's folder itself may be one.
+///
+/// A library folder that is not there is **not** an empty library (F12): it is the error
+/// [`ErrorKind::NotFound`], so a caller can never take "cannot see the library" for "the library
+/// holds nothing".
 ///
 /// # Errors
-/// A folder that exists but cannot be read.
+/// The library's folder is missing ([`ErrorKind::NotFound`]), or a folder cannot be read.
 pub fn library_files(library: &Library) -> std::io::Result<Vec<PathBuf>> {
+    if !library.root().try_exists()? {
+        return Err(std::io::Error::new(
+            ErrorKind::NotFound,
+            format!("{} was not found", library.root().display()),
+        ));
+    }
     // `follow_root_links` is on by default: a linked library folder is still walked.
     let walk = WalkDir::new(library.root())
         .follow_links(false)
@@ -250,30 +290,6 @@ pub fn library_files(library: &Library) -> std::io::Result<Vec<PathBuf>> {
 #[must_use]
 pub fn device_music_dir(device_mount: &Path) -> PathBuf {
     device_mount.join("Music")
-}
-
-/// `<music_root>/.sdl-tmp`, on the same volume as the library so the final rename is atomic.
-#[must_use]
-pub fn tmp_dir(music_root: &Path) -> PathBuf {
-    music_root.join(TMP_DIR)
-}
-
-/// Remove [`tmp_dir`] when it is empty. A missing or non-empty directory is not an error.
-///
-/// # Errors
-/// The directory could not be removed for another reason.
-pub fn remove_tmp_dir_if_empty(music_root: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir(tmp_dir(music_root)) {
-        Err(error)
-            if !matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
-            ) =>
-        {
-            Err(error)
-        }
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]
@@ -414,7 +430,6 @@ mod tests {
         wanted.source = SongSource::Link {
             item_url: "https://y/v".into(),
             video_id: "vid".into(),
-            direct: false,
         };
         let place = Place::of(&lib(Path::new("/m")), &wanted);
         assert_eq!(
@@ -524,8 +539,20 @@ mod tests {
             ]
             .map(PathBuf::from)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_library_folder_is_an_error_and_never_an_empty_library() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let missing = library_files(&lib(&root.path().join("missing")));
         assert_eq!(
-            library_files(&lib(&root.path().join("missing")))?,
+            missing.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        std::fs::create_dir(root.path().join("empty"))?;
+        assert_eq!(
+            library_files(&lib(&root.path().join("empty")))?,
             Vec::<PathBuf>::new()
         );
         Ok(())
@@ -574,26 +601,41 @@ mod tests {
     }
 
     #[test]
-    fn device_and_tmp_dirs() {
+    fn a_players_music_folder() {
         assert_eq!(
             device_music_dir(Path::new("/Volumes/X")),
             PathBuf::from("/Volumes/X/Music")
         );
-        assert_eq!(tmp_dir(Path::new("/m")), PathBuf::from("/m/.sdl-tmp"));
     }
 
     #[test]
-    fn tmp_dir_is_removed_only_when_empty() -> TestResult {
-        let root = tempfile::tempdir()?;
-        remove_tmp_dir_if_empty(root.path())?;
-        let file = tmp_dir(root.path()).join("x.opus");
-        std::fs::create_dir_all(tmp_dir(root.path()))?;
-        std::fs::write(&file, b"x")?;
-        remove_tmp_dir_if_empty(root.path())?;
-        assert!(tmp_dir(root.path()).exists());
-        std::fs::remove_file(&file)?;
-        remove_tmp_dir_if_empty(root.path())?;
-        assert!(!tmp_dir(root.path()).exists());
-        Ok(())
+    fn a_place_from_a_real_path_keeps_the_path_at_any_depth() {
+        let library = lib(Path::new("/m"));
+        // Worked by hand from F7: the path as it is, less the audio extension.
+        for (relative, stem, file) in [
+            ("A/Al/one.opus", "A/Al/one", "/m/A/Al/one.opus"),
+            (
+                "Unsorted/Old/sub/untagged.opus",
+                "Unsorted/Old/sub/untagged",
+                "/m/Unsorted/Old/sub/untagged.opus",
+            ),
+            ("Loose.opus", "Loose", "/m/Loose.opus"),
+            (
+                "A/Al/Mr. Blue.opus",
+                "A/Al/Mr. Blue",
+                "/m/A/Al/Mr. Blue.opus",
+            ),
+        ] {
+            let place = Place::at(&library, Path::new(relative));
+            assert_eq!(place.relative_stem(), PathBuf::from(stem), "{relative}");
+            assert_eq!(place.path(Format::Opus), PathBuf::from(file), "{relative}");
+            // What the store keeps gives the same place back, dots in the title included.
+            assert_eq!(Place::at(&library, &place.relative_stem()), place);
+        }
+        // A place made from names and the place of the file it became are one place.
+        let named = Place::new(&library, "A", Some("Al"), "One", "id");
+        assert_eq!(Place::at(&library, Path::new("a/al/one.mp3")), named);
+        assert_eq!(named.relative_stem(), PathBuf::from("A/Al/One"));
+        assert_eq!(named.dir(), PathBuf::from("/m/A/Al"));
     }
 }

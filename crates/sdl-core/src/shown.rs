@@ -22,13 +22,16 @@ pub struct ListChoice {
 /// notice, not a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInState {
+    /// The form has just opened: the stored sign-in is being tried. The form shows a busy line.
+    Checking,
     /// No stored sign-in works: the browser is needed. The form says "Sync opens your browser to
     /// sign in", with Continue and Cancel.
     NeedsBrowser,
     /// The browser was opened; waiting for the owner to allow access there. Cancelling ends it
     /// and frees the port.
     WaitingForBrowser,
-    /// Signed in; the lists are being fetched.
+    /// Signed in. The lists are being fetched while [`crate::SourcesForm::lists`] is empty
+    /// (Liked Songs is always one of them once they arrive).
     SignedIn,
 }
 

@@ -5,19 +5,51 @@
 use std::sync::Arc;
 
 use crate::{
-    Attention, Destination, Device, ErrorInfo, Format, HeldSong, LibraryId, ListChoice,
+    Attention, Destination, DestinationChoice, Device, ErrorInfo, HeldSong, LibraryId, ListChoice,
     PlanSummary, SignInState, SourceId, SourceKind, WantedSong,
 };
 
-/// A library and the songs it holds (F12).
+/// How many minutes of finished songs the state carries ([`Finished`]).
+pub const FINISHED_MINUTES: usize = 30;
+
+/// The songs a stage finished lately (F1): the store notes the time of each settle and the state
+/// carries the counts. The screen draws them and keeps no history of its own.
+///
+/// Only a song a stage settled counts: a file found at start, a plan's scan and the one-time
+/// import never do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Finished {
+    /// Songs finished in each of the last [`FINISHED_MINUTES`] minutes before the state was
+    /// read, oldest first, so the last is the minute just gone. Empty when none finished in
+    /// that time.
+    pub per_minute: Arc<[u32]>,
+}
+
+impl Finished {
+    /// The songs finished in the last five minutes: the rate is this over five, and the time
+    /// left is the songs still to do over the rate (F1).
+    #[must_use]
+    pub fn in_last_five_minutes(&self) -> u64 {
+        self.per_minute
+            .iter()
+            .rev()
+            .take(5)
+            .fold(0_u64, |sum, count| sum.saturating_add(u64::from(*count)))
+    }
+}
+
+/// A library and the songs it holds (F12). Every library the store has a row for is listed,
+/// also one with no songs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibrarySummary {
     /// Which library.
     pub id: LibraryId,
-    /// Its name.
+    /// Its name: its folder's name, never empty (the owner's is `my_library`).
     pub name: String,
     /// Its song total.
     pub songs: u64,
+    /// Whether its folder was found at start (F12). While it is not, nothing downloads into it.
+    pub reachable: bool,
 }
 
 /// The Sources card's songs by state (F1): `✓` downloaded, `⚑` held, `✗` failed, `○` queued.
@@ -66,12 +98,14 @@ pub struct SourceLine {
 pub struct SourcesCard {
     /// Songs by state.
     pub counts: SourceCounts,
-    /// One line per ticked source.
+    /// One line per ticked source and per collected source (F4).
     pub lines: Arc<[SourceLine]>,
     /// The songs the download stage has in hand.
     pub in_hand: Vec<WantedSong>,
     /// Whether downloads are paused.
     pub downloads_paused: bool,
+    /// The songs the download stage landed lately.
+    pub finished: Finished,
 }
 
 impl SourcesCard {
@@ -100,6 +134,8 @@ pub struct LibraryCard {
     pub genres: LibraryGenres,
     /// The song the genre stage has in hand.
     pub in_hand: Option<WantedSong>,
+    /// The songs the genre stage settled as found lately.
+    pub finished: Finished,
 }
 
 impl LibraryCard {
@@ -121,15 +157,19 @@ pub struct DestinationLine {
     pub destination: Destination,
     /// Whether a player is plugged in (a folder is never).
     pub plugged_in: bool,
-    /// The format sent there; `None` copies as is.
-    pub format: Option<Format>,
+    /// What is sent there and how, as last remembered (F10); the default for a destination
+    /// never set up. The Destinations form opens with it.
+    pub choice: DestinationChoice,
+    /// The library last synced to it, when another than the chosen one: the form then says the
+    /// two will be merged there.
+    pub other_library: Option<String>,
     /// The songs its selection names.
     pub songs_in_selection: u64,
     /// The songs there, in any format.
     pub songs_there: u64,
-    /// Free space, when known.
+    /// Free space, when known: a plugged-in player's now, else as last recorded.
     pub free_bytes: Option<u64>,
-    /// Size of the volume, when known.
+    /// Size of the volume, when known: a plugged-in player's now, else as last recorded.
     pub size_bytes: Option<u64>,
     /// When it was last synced (seconds since the Unix epoch).
     pub last_sync: Option<u64>,
@@ -155,6 +195,8 @@ pub struct DestinationsCard {
     pub waiting_for_genre: u64,
     /// Whether a sync out runs.
     pub sync_out_running: bool,
+    /// The files sync outs wrote lately.
+    pub finished: Finished,
 }
 
 /// A tool the pipeline runs (F13).
@@ -184,6 +226,8 @@ pub struct ToolsStatus {
     pub missing: Vec<Tool>,
     /// How the last install ended; `None` when none ended badly.
     pub install: Option<InstallOutcome>,
+    /// Whether an install runs now.
+    pub installing: bool,
 }
 
 /// The Sources form while it is open (F4): the sign-in step and the lists to tick.
@@ -193,6 +237,9 @@ pub struct SourcesForm {
     pub sign_in: SignInState,
     /// Liked Songs, each owned playlist and each saved link playlist, with counts.
     pub lists: Arc<[ListChoice]>,
+    /// The top-level folders of the player chosen under Import from
+    /// ([`crate::Command::ChooseImportPlayer`]); empty when none is chosen.
+    pub folders: Arc<[String]>,
 }
 
 /// The plan of a destination's sync as the Destinations form shows it (F10).
@@ -249,6 +296,8 @@ pub struct State {
     pub songs_open: Option<SongList>,
     /// The player offered for eject.
     pub eject: Option<Device>,
+    /// Whether an eject runs now.
+    pub ejecting: bool,
     /// The notices, oldest first.
     pub notices: Vec<ErrorInfo>,
 }

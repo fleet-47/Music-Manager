@@ -31,6 +31,16 @@ pub enum SourceKind {
     Player,
 }
 
+impl SourceKind {
+    /// Whether the source is *collected* (F4): the single links and a player only ever gain
+    /// songs, are always counted, and are never offered for ticking. Every other kind is
+    /// *listed*: listed whole at each sync, and ticked or not.
+    #[must_use]
+    pub const fn is_collected(self) -> bool {
+        matches!(self, Self::SingleLinks | Self::Player)
+    }
+}
+
 /// Anything that names songs for a library (F4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -40,13 +50,22 @@ pub struct Source {
     pub kind: SourceKind,
     /// Its name: a playlist's name, which also names its playlist file (F7).
     pub name: String,
+    /// The address a saved link playlist is listed from again at every sync (F5); `None` for
+    /// every other kind.
+    pub address: Option<String>,
 }
 
 /// One entry of a [`Page`], in the source's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
-    /// A song the source names, with what it knows of it.
-    Wanted(Box<WantedSong>),
+    /// A song the source names, with what it knows of it and how its audio is got.
+    Wanted {
+        /// What the source knows of the song.
+        song: Box<WantedSong>,
+        /// How its audio is got (F3). The source alone decides it; the store keeps it and
+        /// [`Claimed::route`] hands it back.
+        route: Route,
+    },
     /// Only the key of a song the source delivered before and did not read again (F5).
     Delivered(String),
 }
@@ -57,7 +76,7 @@ impl Entry {
     #[must_use]
     pub fn key(&self) -> &str {
         match self {
-            Self::Wanted(song) => song.key(),
+            Self::Wanted { song, .. } => song.key(),
             Self::Delivered(key) => key,
         }
     }
@@ -100,6 +119,12 @@ pub enum Route {
     LinkAudio {
         /// The address to download.
         url: String,
+    },
+    /// Copy this file, which is on a player (F10's import). The file keeps its own tags; only
+    /// the song's ID is added.
+    File {
+        /// The file's full path on the mounted player.
+        path: PathBuf,
     },
 }
 

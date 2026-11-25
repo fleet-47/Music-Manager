@@ -45,7 +45,7 @@ pub use shown::{
 };
 pub use song::{SongSource, WantedSong};
 pub use state::{
-    DestinationLine, DestinationsCard, DestinationsForm, InstallOutcome, LibraryCard,
-    LibraryGenres, LibrarySummary, PlanStatus, SongList, SourceCounts, SourceLine, SourcesCard,
-    SourcesForm, State, Tool, ToolsStatus,
+    DestinationLine, DestinationsCard, DestinationsForm, FINISHED_MINUTES, Finished,
+    InstallOutcome, LibraryCard, LibraryGenres, LibrarySummary, PlanStatus, SongList, SourceCounts,
+    SourceLine, SourcesCard, SourcesForm, State, Tool, ToolsStatus,
 };

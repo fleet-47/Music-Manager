@@ -64,9 +64,12 @@ report it; do not substitute another crate or hand-write the capability.
   non-zero part gets at least one cell; the rest share by size.
 - **The large total** uses `tui-big-text` 0.8 when the card's inner height is 16 rows or more,
   else bold text.
-- **Rate and time left** are worked out by the screen from the states it receives: songs finished
-  in the last five minutes give the rate; songs still to do divided by it give the time left; the
-  graph is songs finished per minute (`Sparkline`). Not shown before anything has finished.
+- **Rate and time left** come from the state: the store notes the time of every settle, and the
+  state carries, per card, the songs its stage finished in each of the last 30 minutes. Songs
+  finished in the last five minutes give the rate; songs still to do divided by it give the time
+  left; the graph is those counts (`Sparkline`). Only a song a stage settled counts: files found
+  at start, a plan's scan and the one-time import never do. The screen keeps no history. Not shown
+  before anything has finished.
 - **Keys**: Left, Right, Tab, Shift+Tab choose a card; Up, Down choose a line. Enter opens the
   chosen card's form (Sources form, library chooser, Destinations form on the chosen line). `p`
   pastes links (F5). `r` Review (F8), for the chosen source line when one is chosen. `l` library
@@ -156,6 +159,9 @@ report it; do not substitute another crate or hand-write the capability.
   stream is kept as served. Its temp folder comes from the scratch area (H7).
 - The link's own audio (chosen in Review): Opus, MP3 and M4A enter as they are; any other type
   is converted to Opus (F9).
+- The route *this file* (F10's import): the file is copied to a temp file in the scratch area,
+  gets the song's ID tag and nothing else (its own tags, cover and audio are kept), and lands
+  through H2 like any other. A file that is gone or cannot be read is a failed song.
 - A tool not found becomes "yt-dlp was not found on PATH"; a non-zero exit reports the last
   `ERROR:` line of stderr.
 - **Not:** no format choice, no re-encoding in the library, no yt-dlp search, no plain-YouTube
@@ -163,10 +169,20 @@ report it; do not substitute another crate or hand-write the capability.
 
 ## F4. Sources
 - A **source** names songs for a library. Every kind answers one question, "what do you list",
-  with a stream of **pages**: each page is the next entries in order (an entry is a wanted song,
-  or only the key of a song delivered before) and how many entries could not be read; an error
+  with a stream of **pages**: each page is the next entries in order (an entry is a wanted song
+  with its **route**, or only the key of a song delivered before) and how many entries could not be read; an error
   ends the stream. Kinds: **Spotify** (Liked Songs; each owned playlist), **link** (F5),
   **player** (F10's import).
+- **Routes.** Every entry says how its audio is got, and the source alone decides it: *search*
+  (matched on YouTube Music: every Spotify song and every link item that is not on
+  `music.youtube.com`), *this link* (a `music.youtube.com` item, fetched as given; `sdl-youtube`
+  is the one owner of that rule), or *this file* (a file on a player). The store keeps the route
+  with the song and claim hands it back; a Review decision replaces it.
+- **Listed and collected sources.** A *listed* source (Liked Songs, a Spotify playlist, a saved
+  link playlist) is listed whole at every sync and can be ticked. A *collected* source (the
+  library's `Links`, a player imported from) only ever gains songs: it is always counted, is never
+  in the tick list, and saving the ticks never changes it. A song leaves a collected source only
+  by "never" in Review.
 - **Sources sync** (`sdl-tasks`) asks each ticked source in turn and writes each page to the
   store as it arrives (F14): new songs are wanted at once and the download stage takes them
   after the first page. When a listing finishes, songs the source no longer lists are dropped
@@ -176,7 +192,9 @@ report it; do not substitute another crate or hand-write the capability.
   first says "Sync opens your browser to sign in", Continue or Cancel) → one step: a tick list of
   Liked Songs, each owned playlist and each saved link playlist, with counts; **Import from**
   (None, then each mounted player) and, with a player chosen, **Folders** (its top-level folders)
-  → Start. Liked Songs is ticked the first time; ticks are remembered.
+  → Start. Liked Songs is ticked the first time; ticks are remembered. The form opens on a busy
+  line while the stored sign-in is tried, and again while the lists are fetched. Choosing a
+  player sends a command, and its folders come back in the state: the screen reads no disk.
 - **Sign-in is remembered** (`sdl-spotify`). `rspotify` 0.16 `AuthCodePkceSpotify`, scopes
   `user-library-read` and `playlist-read-private`, redirect `http://127.0.0.1:9900/`. The refresh
   token lives in the macOS Keychain (`keyring` 4.2, default `v1` feature, service `sdl`, account
@@ -210,7 +228,8 @@ report it; do not substitute another crate or hand-write the capability.
   else `thumbnail`. An item delivered before is listed by its key alone. Each item is a page, so
   it can start downloading as soon as it is read. An unavailable entry is left out and counted.
 - A **playlist** link becomes a saved, ticked source named after the playlist and is listed again
-  at every sources sync. A **single** link's song joins the library's one `Links` source.
+  at every sources sync. Its identity is the playlist's own ID, so one playlist pasted from two
+  addresses is one source; the address it is listed from is kept with it in the store. A **single** link's song joins the library's one `Links` source.
 - A link that cannot be read is a notice naming it; the others go on.
 - **Not:** no Spotify links, no format field, no confirmation step, no list of individual links
   on the home screen.
@@ -293,7 +312,8 @@ report it; do not substitute another crate or hand-write the capability.
   size, and "(disk image)" when it is one. Found with `diskutil info -plist` on every entry of
   `/Volumes` and `diskutil list -plist external` for the not-mounted (EFI and the like left out),
   through H1, parsed with `plist` and `serde`; kept current by watching `/Volumes` (`notify`).
-  Free space is `APFSContainerFree` when present, else `FreeSpace`; size is the volume's total.
+  Free space is `APFSContainerFree` when present, else `FreeSpace`; size is the volume's total
+  (`TotalSize`, else `Size`), which every listed player carries.
   *Mount* runs `diskutil mount <identifier>`; *eject* runs `diskutil unmount <mount point>`.
 - **A sync** to a destination is one session. *Plan* (a destination, the songs to send with their
   files, the choices) gives the sync and its summary: files to write, their size (exact for
@@ -301,8 +321,9 @@ report it; do not substitute another crate or hand-write the capability.
   space, which songs are there, and a refusal in plain words when it cannot start (a folder
   inside `music_root`; nothing to write). The sync then gives its files as a queue for the stage
   loop; *write* handles one file (to a `*.part` name then renamed, converted first when a format
-  is chosen and the file is not in it; H2); *finish* writes each ticked playlist at the root,
-  listing only songs present there with their extension there, and cleans up a player. The sync
+  is chosen and the file is not in it; H2); *finish* writes each ticked playlist where its lines
+  resolve (`<player>/Music/`, or the folder itself), listing only songs present there with their
+  extension there, and cleans up a player. The sync
   itself remembers what it wrote. Files go to `<player>/Music/<same path>` or `<folder>/<same
   path>`.
 - **Destinations form** (Enter on Destinations): **Destination** (mounted players with free
@@ -318,13 +339,20 @@ report it; do not substitute another crate or hand-write the capability.
   `diskutil`'s words.
 - **What a destination holds is recorded** in the store after each plan and each sync, with the
   time, so its line has numbers while unplugged.
-- **Import** (a player as a source): the `.opus`, `.mp3`, `.m4a` files under the ticked folders
-  are copied into the library at the place their tags give; a file with no title or artist goes
-  to `<library folder>/Unsorted/<its relative path>`; files present are skipped. It answers with
-  pages of the songs brought in, like any source, and the library is then reconciled (F14).
+- **Import** (a player as a source) only lists: it answers with pages naming the `.opus`, `.mp3`
+  and `.m4a` files under the ticked folders, each a wanted song from the file's tags with the
+  route *this file*, and copies nothing itself. A song's key is the player's ID and the file's
+  path there; a file listed before is named by its key alone and its tags are not read again. A
+  file with no title or artist is listed with its file name as title, album artist `Unsorted` and
+  its folder's name as album, so it lands at `Unsorted/<folder>/<file name>`. The download stage
+  then brings each file in like any other song (F3), so a song already in the library is not
+  copied, and no reconcile follows. The player must stay plugged in until its songs are in: a file
+  that cannot be read is a failed song, and the next import of that folder asks for it again. The
+  listing ends with the clean-up below, inside `sdl-devices`; no caller asks for it.
 - Names starting with a dot are never copied. A destination that is full or gone ends the sync
   with a plain notice; finished files stay. Stopping is cooperative: the file in hand finishes.
-- **Clean-up** (players; end of every sync or import, as long as it is still mounted): removes
+- **Clean-up** (players; end of every sync and of every import's listing, as long as it is still
+  mounted; an import wrote nothing, so the `._` rule finds nothing): removes
   `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` from the root and every
   `.DS_Store`; removes `._X` only when this sync created `X` and `._X` starts with `00 05 16 07`.
   A failed clean-up is a notice and does not change the sync's result.
@@ -341,28 +369,31 @@ report it; do not substitute another crate or hand-write the capability.
 - **The runner** is the only thing the screen talks to, through a handle of two ends: a sender of
   **commands** and a `tokio::sync::watch` receiver of **the state**. Both types are in `sdl-core`.
 - **Commands**: open and close the Sources form; continue to the browser sign-in or cancel it;
-  start a sources sync (ticks, import choice); add links; open and close Review; apply review
+  say which player is chosen for import; start a sources sync (ticks, import choice); add links; open and close Review; apply review
   choices; open and close the attention list; pause and resume downloads; ask for genres again;
   choose a library; make a library; open and close the Destinations form, say which destination
   and choices are on show (which asks for a plan), start the sync out, stop it; eject, or keep
   mounted; dismiss a notice; install tools; quit.
 - **The state**, all read from the store in one go:
-  - the chosen library; each library and its song total;
+  - the chosen library; each library, also an empty one, with its name, song total and whether
+    its folder was found; the players plugged in, each with its size;
   - Sources: counts by state; each line (kind, name, counts, last sync, being listed or not); the
-    songs in hand; downloads paused or not;
-  - Library: counts by genre state; the song in hand;
-  - Destinations: each line (kind, name, plugged in or not, format, songs its selection names,
-    songs there, free space and size, last sync, last scan); songs waiting for a genre; whether a
-    sync out runs;
-  - missing tools and how an install ended;
-  - while the Sources form is open: the sign-in step and the lists;
+    songs in hand; downloads paused or not; songs finished lately;
+  - Library: counts by genre state; the song in hand; songs finished lately;
+  - Destinations: each line (kind, name, plugged in or not, the remembered choices, another
+    library last synced there, songs its selection names, songs there, free space and size, last
+    sync, last scan); songs waiting for a genre; whether a sync out runs; files written lately;
+  - missing tools, whether an install runs and how one ended; whether an eject runs;
+  - while the Sources form is open: the sign-in step, the lists and the chosen import player's
+    folders;
   - while the Destinations form is open: the playlists, a player's folders, the plan or that it
     is being worked out;
   - while Review or the attention list is open: its songs;
   - the eject offer; the notices, oldest first.
   Large lists inside it are shared, not copied.
 - The runner publishes the state after every change to the store, at most one read at a time:
-  changes arriving meanwhile cause one more.
+  changes arriving meanwhile cause one more. While a stage finished a song in the last 30
+  minutes it also publishes once a minute, so the rate falls when work stops.
 - **The stage loop** (H4): given a queue, a job and a number, it claims up to that many items,
   runs the job on each, settles each outcome to the queue, and claims again; with an empty queue
   it waits until told there is more. *Abort* drops the jobs in hand and releases their items;
@@ -378,8 +409,10 @@ report it; do not substitute another crate or hand-write the capability.
   at a time; `s` drains it; one per destination at a time. Each settled file records the song at
   the destination; then the sync finishes itself, and a completed sync to a player sets the eject
   offer.
-- **Start**: import the old settings files once (F14), reconcile each library with its files on
-  a blocking thread, publish. The screen is usable meanwhile.
+- **Start**: import the old settings files once (F14), make the owner's library folder when
+  `music_root` is there, reconcile each library whose folder is found with its files on a
+  blocking thread (F12 for one that is not), publish. The screen is usable meanwhile. Reconcile
+  runs here only, before any stage exists, so no song can land during its walk.
 - One copy runs at a time: a lock on `~/.config/sdl/lock` (the standard library's file lock); a
   second copy prints `sdl is already running` and exits before touching the terminal.
 - **Leaving**: quit waits for a sync out's file in hand, and asks first while an eject or tools
@@ -394,6 +427,16 @@ report it; do not substitute another crate or hand-write the capability.
 - A **library** is a named folder directly under `music_root` whose name does not start with a
   dot. One is the owner's own (`my_library`, default `Me`) and always exists; the others are made
   by name in the app.
+- **`music_root` is on the internal disk.** External drives are sources and destinations only,
+  never where a library lives. The app makes the owner's library folder at start when `music_root`
+  is there, and New library makes its folder at once, so a library's folder is only ever missing
+  when something is wrong.
+- **The store has a row per library** with its name: the owner's is saved at start, New library
+  saves one, and the one-time import and reconcile save any they meet. The chooser lists them all,
+  also an empty one, and the owner's by its name.
+- **A folder that is missing is not an empty library.** When `music_root` or a library's folder is
+  not there, that library is not reconciled and the store is left as it is; a notice names the
+  folder that was not found, and no download into that library starts until it is back.
 - **One library is chosen for the whole screen.** `l`, or Enter on the Library card, opens the
   chooser: each library with its total, the chosen one marked, and **New library…** (a name, made
   FAT-safe; an existing name is refused under the field). The choice is remembered. Everything on
@@ -424,7 +467,8 @@ report it; do not substitute another crate or hand-write the capability.
 - **Durable and session.** What must outlast the app (songs, sources, destinations, never keys,
   the chosen library) is in the file. What belongs to one run (songs in hand, downloads paused,
   the source being listed, the sign-in step, what an open form shows, the eject offer, notices,
-  the players seen, missing tools) is in SQLite temporary tables on the same connection: read in
+  the players seen, missing tools, whether an install or an eject runs, which libraries were
+  found, the times songs were settled) is in SQLite temporary tables on the same connection: read in
   the same queries, never written to the file, gone when the app closes.
 - **A song** is one row per library and place. It has a song ID (a random UUID, `uuid`), the
   wanted fields, every key it is known by, the sources that name it with its position in each, a
@@ -432,19 +476,26 @@ report it; do not substitute another crate or hand-write the capability.
 - **States**: *wanted*, *held*, *failed*, *downloaded* (genre *waiting*, *has* or *none found*).
   "Never" is a remembered key per library, with no row.
 - **Calls:**
-  - **Listing**, three calls. *Begin* (library, source ID, kind, name) saves the source and marks
-    it being listed. *Add a page* is one commit: per entry, a never key is left out; a song known
+  - **Listing**, three calls. *Begin* (library, the source: ID, kind, name and a link playlist's
+    address) saves the source and marks it being listed. *Add a page* is one commit: per entry, a never key is left out; a song known
     by that key, else at the same place, is the same song (the key is added); else a new *wanted*
-    row; a *failed* song becomes *wanted*; the source names it from now on. *Finish* makes the
+    row with the entry's route; a *failed* song becomes *wanted*; the source names it from now on. *Finish* makes the
     source's songs and order exactly what the pages gave: a song no longer listed is dropped from
     it, and one then named by no source and not downloaded leaves the store; the time is saved.
+    For a collected source (F4) finish drops nothing: its songs are what it had and what the pages
+    added.
     A listing abandoned before finish keeps its pages, drops nothing, and is no longer listed.
-  - **Sources**: save the ticks; a library's sources with their playlist file names; the keys a
-    source has delivered; a source's songs in order, each with its place and real extension.
+  - **Sources**: save the ticks of the listed sources (a collected source is never changed by
+    it); a library's sources with their addresses and playlist file names; the keys a source has
+    delivered; a source's songs in order, each with its place (the path under the library with no
+    extension, at any depth: `sdl-core`'s one place type takes it) and real extension.
+  - **Libraries**: save a library (ID, name); mark which were found at start.
   - **Claim** (stage, how many): the download stage gets *wanted* songs named by a ticked source
-    or decided, oldest first, with their routes; the genre stage gets *downloaded*, *waiting*
+    or a collected one, or decided, oldest first, each with the route its entry gave or its
+    decision set; the genre stage gets *downloaded*, *waiting*
     songs. Claimed songs are in hand and not given again. **Release** (song) undoes a claim.
-  - **Settle** (song, outcome), one commit: *landed* → *downloaded*, genre *waiting*; *held* →
+  - **Settle** (song, outcome, the time), one commit; the time of a *landed* and of a genre
+    *found* is noted for the session (F1's rate): *landed* → *downloaded*, genre *waiting*; *held* →
     *held*; *failed* → *failed*; genre *found* → *has*; *none* → *none found*; *file gone* → as
     reconcile treats a missing file.
   - **Decide** (held song, choice): a candidate, own audio or pasted link → *wanted* with that
@@ -456,15 +507,18 @@ report it; do not substitute another crate or hand-write the capability.
     *held* or *failed* row at that place becomes *downloaded*; else a new *downloaded* row from
     its tags, named by no source. Genre state is *has* when the file has a genre, else *waiting*
     (*none found* stays). A *downloaded* row whose file was not seen becomes *wanted* when a
-    source names it and leaves otherwise.
+    source names it and leaves otherwise. It is called at start only (F11).
   - **Selection** (library, whole library or these sources): the downloaded songs it names, each
     once, with their files. This is what a destination is sent.
-  - **Destinations**: remember one (identity, kind, name, choices, library last synced); record
-    the songs it holds, with the time.
+  - **Destinations**: remember one (identity, kind, name, choices, library last synced, free
+    space and size); record the songs of one library it holds, with the time, leaving what it
+    holds of other libraries as recorded; note a file a sync out wrote, with the time.
   - **Review and attention**: held songs with candidates, reasons and sources (one source's on
     request); held and failed songs with reasons.
   - **Session**: set and clear each piece of session state; add and dismiss a notice.
-  - **The state** (library): everything F11 lists, in one read.
+  - **The state** (library, the time now): everything F11 lists, in one read. A destination's
+    remembered choices, the library last synced there and the libraries' names are read from the
+    durable rows; nobody writes them back as session state.
 - **One-time import**: when `state.toml`, `review.toml` or `pending_enrichment.toml` are beside
   the store they are read (`serde`, `toml`) through the calls above (ticked lists → ticked
   sources; never songs → never keys; devices and the Convert choice → destinations; held songs

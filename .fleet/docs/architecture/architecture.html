@@ -272,7 +272,7 @@ var architecture = {
         "take(a claimed song) \u2192 landed | held | failed"
       ],
       hides: [
-        "already there? copy from another library? match, fetch, tag, land"
+        "already there? copy from another library? then by the song's route: match and fetch, fetch this link, or copy this file; tag, land"
       ],
       neverKnows: [
         "the store",
@@ -336,18 +336,21 @@ var architecture = {
       role: "Every song, source and destination, and everything about this run of the app. Its interface is what happens to a song, not its tables.",
       calls: [
         "listing: begin(source) \xB7 add a page \xB7 finish",
-        "claim(stage, how many) \xB7 release(song) \xB7 settle(song, outcome)",
+        "claim(stage, how many) \u2192 songs with their routes \xB7 release(song) \xB7 settle(song, outcome, the time)",
         "decide(a held song, the choice) \xB7 ask for genres again",
-        "reconcile(a library, the files seen)",
+        "reconcile(a library, the files seen), at start only",
+        "libraries: save one \xB7 mark which were found",
         "songs a selection names (whole library, these playlists)",
         "a source's songs in order, for its playlist file",
-        "destinations: remember \xB7 record what one holds",
+        "destinations: remember \xB7 record what one holds of one library \xB7 note a file written",
         "session: set or clear a piece of this run's state \xB7 add or dismiss a notice",
-        "the state(library): everything the screen shows, in one read"
+        "the state(library, the time now): everything the screen shows, in one read"
       ],
       hides: [
         "the tables, and every rule about a song's state",
         "who a song is: by its ID tag, else its source key, else its place",
+        "listed sources are replaced by a listing, collected ones (Links, a player) only gain",
+        "the route each song was listed with, and the times songs were settled (the rate)",
         "durable tables in the file, session tables that vanish when the app closes",
         "the one-time import of the old settings files"
       ],
@@ -596,16 +599,19 @@ var architecture = {
       layer: "modules",
       status: "adapted",
       lane: "destinations",
-      role: "Copies audio from a player into the library. A source.",
+      role: "Lists the audio files on a player as wanted songs whose route is the file itself. A source; it copies nothing.",
       calls: [
-        "pages(a player, its ticked folders, a library) \u2192 pages of the songs brought in"
+        "pages(a player, its ticked folders, the keys delivered before) \u2192 pages of the files there"
       ],
       hides: [
-        "the place each file's tags give",
-        "Unsorted for untagged files"
+        "reading each new file's tags",
+        "how an untagged file is named (Unsorted)",
+        "the clean-up of the player when the listing ends"
       ],
       neverKnows: [
-        "the store"
+        "the store",
+        "the library's folder",
+        "how a file is brought in"
       ],
       spec: [
         "F4",

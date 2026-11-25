@@ -16,6 +16,9 @@ pub struct Device {
     pub volume_uuid: Option<String>,
     /// Free space in bytes when it was listed (`APFSContainerFree` on APFS, else `FreeSpace`).
     pub free_bytes: u64,
+    /// The volume's total size in bytes (`TotalSize`, else `Size`); `None` when it is not
+    /// mounted or `diskutil` gave none.
+    pub size_bytes: Option<u64>,
     /// A mounted disk image rather than a physical drive (`BusProtocol` is `Disk Image`).
     pub disk_image: bool,
     /// The device identifier (`disk4s2`) of a volume that is plugged in but not mounted; `None`
@@ -77,6 +80,7 @@ mod tests {
             mount_point: PathBuf::from("/Volumes/SNOWSKY"),
             volume_uuid: uuid.map(str::to_owned),
             free_bytes: 1,
+            size_bytes: Some(2),
             disk_image: false,
             not_mounted: None,
         }

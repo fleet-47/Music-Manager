@@ -15,7 +15,8 @@ fn destination_line(songs_in_selection: u64, songs_there: u64) -> DestinationLin
     DestinationLine {
         destination: Destination::folder(Path::new("/Users/me/Music-converted")),
         plugged_in: false,
-        format: None,
+        choice: sdl_core::DestinationChoice::default(),
+        other_library: None,
         songs_in_selection,
         songs_there,
         free_bytes: None,
@@ -124,6 +125,7 @@ fn cloning_a_state_shares_its_lists() -> TestResult {
             id: LibraryId::Own,
             name: "Me".into(),
             songs: 2053,
+            reachable: true,
         }]
         .into(),
         sources: SourcesCard {
@@ -142,6 +144,7 @@ fn cloning_a_state_shares_its_lists() -> TestResult {
                 count: 2117,
             }]
             .into(),
+            folders: Vec::new().into(),
         }),
         destinations_form: Some(DestinationsForm {
             playlists: vec!["Road trip".to_owned()].into(),
@@ -168,4 +171,14 @@ fn cloning_a_state_shares_its_lists() -> TestResult {
     assert!(Arc::ptr_eq(&form.playlists, &copied.playlists));
     assert!(Arc::ptr_eq(&form.folders, &copied.folders));
     Ok(())
+}
+
+#[test]
+fn the_songs_finished_in_the_last_five_minutes_are_the_last_five_counts() {
+    // Worked by hand: oldest first, so the last five of 9, 1, 2, 3, 4, 5 are 1 + 2 + 3 + 4 + 5.
+    let finished = sdl_core::Finished {
+        per_minute: vec![9, 1, 2, 3, 4, 5].into(),
+    };
+    assert_eq!(finished.in_last_five_minutes(), 15);
+    assert_eq!(sdl_core::Finished::default().in_last_five_minutes(), 0);
 }

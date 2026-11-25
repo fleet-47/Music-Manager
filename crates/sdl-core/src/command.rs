@@ -39,6 +39,9 @@ pub enum Command {
         /// The player to import from, when one is chosen.
         import: Option<ImportChoice>,
     },
+    /// The player chosen under Import from in the Sources form, or none. The pipeline answers
+    /// with that player's top-level folders in the state ([`crate::SourcesForm::folders`]).
+    ChooseImportPlayer(Option<Device>),
     /// Add pasted links.
     AddLinks(Vec<String>),
     /// Open Review, for one source's held songs or for all of them.

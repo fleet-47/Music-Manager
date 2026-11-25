@@ -24,9 +24,12 @@ pub enum SongSource {
         /// The video ID, the path fallback when a name is empty. May be empty when `yt-dlp` gave
         /// none; the item URL is used then.
         video_id: String,
-        /// `true` for a `music.youtube.com` item: it is its own source and downloads without
-        /// matching (F3). Every other item, plain `YouTube` included, is matched.
-        direct: bool,
+    },
+    /// A file on a player the library imports from (F10).
+    File {
+        /// The file's identity: the player's ID, a colon, and the file's path relative to the
+        /// player's root with forward slashes. Never empty.
+        key: String,
     },
 }
 
@@ -96,6 +99,7 @@ impl WantedSong {
                 item_url, video_id, ..
             } if video_id.is_empty() || !is_youtube(item_url) => item_url,
             SongSource::Link { video_id, .. } => video_id,
+            SongSource::File { key } => key,
         }
     }
 
@@ -114,6 +118,7 @@ impl WantedSong {
                     video_id
                 }
             }
+            SongSource::File { key } => key,
         }
     }
 
@@ -121,12 +126,6 @@ impl WantedSong {
     #[must_use]
     pub const fn is_from_link(&self) -> bool {
         matches!(self.source, SongSource::Link { .. })
-    }
-
-    /// Whether the song is its own source and downloads without matching.
-    #[must_use]
-    pub const fn is_direct(&self) -> bool {
-        matches!(self.source, SongSource::Link { direct: true, .. })
     }
 
     /// Artists joined with `, `, for display.
@@ -167,12 +166,17 @@ mod tests {
         let link = song(SongSource::Link {
             item_url: "https://x/y".into(),
             video_id: String::new(),
-            direct: true,
         });
         assert_eq!(link.key(), "https://x/y");
         assert_eq!(link.fallback_id(), "https://x/y");
-        assert!(link.is_from_link() && link.is_direct());
+        assert!(link.is_from_link());
         assert_eq!(link.artists_joined(), "A, B");
+        let file = song(SongSource::File {
+            key: "U-1:Music/A/x.mp3".into(),
+        });
+        assert_eq!(file.key(), "U-1:Music/A/x.mp3");
+        assert_eq!(file.fallback_id(), "U-1:Music/A/x.mp3");
+        assert!(!file.is_from_link());
     }
 
     #[test]
@@ -181,7 +185,6 @@ mod tests {
             song(SongSource::Link {
                 item_url: item_url.into(),
                 video_id: video_id.into(),
-                direct: false,
             })
         };
         for url in [

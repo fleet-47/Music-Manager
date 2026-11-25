@@ -31,13 +31,15 @@ pub struct Destination {
 }
 
 impl Destination {
-    /// The destination a listed player is: identified by its volume UUID, else its name.
+    /// The destination a listed player is: identified by its volume UUID, else its name, and
+    /// named by its volume name alone. Whether it is mounted is never part of the name: the
+    /// screen words that from the players in the state ([`Device::label`]).
     #[must_use]
     pub fn player(device: &Device) -> Self {
         Self {
             id: DestinationId(device.id().to_owned()),
             kind: DestinationKind::Player,
-            name: device.label(),
+            name: device.name.clone(),
         }
     }
 
