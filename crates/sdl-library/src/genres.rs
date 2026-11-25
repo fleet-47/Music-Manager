@@ -78,8 +78,7 @@ impl ReleaseCache {
 /// whose title matches the album. Missing data stays `None`.
 ///
 /// # Errors
-/// The recording search or lookup failed; the pipeline treats this as empty data. A failed
-/// release lookup is not an error: the recording's genre and the track total are still returned.
+/// The recording search, the recording lookup or the release lookup failed (*try later*, F6).
 async fn lookup(song: &WantedSong, cache: &ReleaseCache) -> Result<Enrichment, LibraryError> {
     let Some(isrc) = song.isrc.as_deref() else {
         return Ok(Enrichment::default());
@@ -106,12 +105,11 @@ async fn lookup(song: &WantedSong, cache: &ReleaseCache) -> Result<Enrichment, L
     let release = match matched {
         Some((release, _)) => {
             let cell = cache.cell(&release.id);
-            // A failed release lookup loses only what comes from the release (disc total and
-            // the release group's genre); the recording's own genre and the track total stay.
-            cell.get_or_try_init(|| release_info(&release.id))
-                .await
-                .ok()
-                .cloned()
+            Some(
+                cell.get_or_try_init(|| release_info(&release.id))
+                    .await?
+                    .clone(),
+            )
         }
         None => None,
     };
@@ -280,10 +278,14 @@ pub async fn enrich(file: &Path, id: &SongId, song: &WantedSong) -> GenreOutcome
     let Ok(found) = lookup(song, release_cache()).await else {
         return GenreOutcome::TryLater;
     };
-    if apply(file, id, &found).is_err() {
+    // The read, tag and synced write block, so they run off the async workers.
+    let has_genre = found.genre.is_some();
+    let (path, id) = (file.to_path_buf(), id.clone());
+    let written = tokio::task::spawn_blocking(move || apply(&path, &id, &found)).await;
+    if !matches!(written, Ok(Ok(()))) {
         return GenreOutcome::TryLater;
     }
-    if found.genre.is_some() {
+    if has_genre {
         GenreOutcome::Found
     } else {
         GenreOutcome::NoneFound
