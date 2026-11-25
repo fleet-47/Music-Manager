@@ -201,11 +201,22 @@ fn tab_walks_fields_then_buttons_enter_continues_only_when_allowed_and_escape_cl
         drawn.text()
     );
 
-    // Down and Up move between single-row fields.
+    // Down and Up work inside a field only: on a text field, or a button, focus stays.
     input.set_focus(Focus::Field("a"));
-    let _ = update(&description, &mut input, press(KeyCode::Down));
-    assert_eq!(input.focus(&description), Focus::Field("b"));
-    let _ = update(&description, &mut input, press(KeyCode::Up));
+    for code in [KeyCode::Down, KeyCode::Up] {
+        let _ = update(&description, &mut input, press(code));
+        assert_eq!(input.focus(&description), Focus::Field("a"));
+    }
+    for stop in [Focus::Primary, Focus::Cancel] {
+        input.set_focus(stop.clone());
+        for code in [KeyCode::Down, KeyCode::Up] {
+            let _ = update(&description, &mut input, press(code));
+            assert_eq!(input.focus(&description), stop);
+        }
+    }
+    input.set_focus(Focus::Field("a"));
+    let _ = update(&description, &mut input, press(KeyCode::Tab));
+    let _ = update(&description, &mut input, press(KeyCode::BackTab));
     assert_eq!(input.focus(&description), Focus::Field("a"));
 
     assert_eq!(
@@ -688,5 +699,39 @@ fn the_focused_button_is_drawn_filled_and_the_primary_button_reads_the_descripti
     assert_eq!(fill_of(&input, &Target::Primary)?.0, Some(Color::Reset));
     let (fill, text) = fill_of(&input, &Target::Cancel)?;
     assert_eq!((fill, text.as_str()), (Some(Color::Magenta), "[ Cancel ]"));
+    Ok(())
+}
+
+#[test]
+fn the_wheel_over_a_field_that_is_not_a_list_leaves_the_focus_alone() -> TestResult {
+    let dir = std::env::temp_dir();
+    let description = Description::new("Everything")
+        .field(Field::text("name", "Name"))
+        .field(Field::ticks("lists", "Playlists").options(items(10)))
+        .field(
+            Field::radio("format", "Format")
+                .options(vec![Choice::new("mp3", "MP3"), Choice::new("m4a", "M4A")]),
+        )
+        .field(Field::toggle("keep", "Keep covers"))
+        .field(Field::folder("dest", "Destination"));
+    let mut input = Input::new();
+    input.set_text("dest", &dir.display().to_string());
+    input.set_focus(Focus::Field("lists"));
+    for target in [
+        Target::Field("name"),
+        Target::Field("keep"),
+        Target::Field("format"),
+        Target::Field("dest"),
+    ] {
+        for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+            let _ = draw(&description, &input, 60, 40)?.mouse(
+                &description,
+                &mut input,
+                &target,
+                kind,
+            )?;
+            assert_eq!(input.focus(&description), Focus::Field("lists"));
+        }
+    }
     Ok(())
 }

@@ -73,19 +73,14 @@ fn key_event(description: &Description, input: &mut Input, event: KeyEvent) -> R
         KeyCode::BackTab => walk(description, input, -1),
         KeyCode::Esc => escape(description, input),
         KeyCode::Enter => enter(description, input),
-        code => match input.focus(description) {
+        _ => match input.focus(description) {
             Focus::Field(key) => field_key(description, input, key, event),
-            _ => match code {
-                KeyCode::Up => walk(description, input, -1),
-                KeyCode::Down => walk(description, input, 1),
-                _ => Reaction::Ignored,
-            },
+            _ => Reaction::Ignored,
         },
     }
 }
 
-/// A key inside field `key`: on a single-row field Up and Down move to the previous or next
-/// stop; typing goes into a text field.
+/// A key inside field `key`: Up and Down move inside it; typing goes into a text field.
 fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyEvent) -> Reaction {
     let step = match event.code {
         KeyCode::Up => Some(-1),
@@ -97,7 +92,7 @@ fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyE
     };
     match field.kind {
         Kind::Text | Kind::Folder => match step {
-            Some(step) => walk(description, input, step),
+            Some(_) => Reaction::Ignored,
             None => edit_text(&mut input.slot_mut(key).text, event, Reaction::Changed(key)),
         },
         Kind::Toggle => match (event.code, step) {
@@ -106,7 +101,6 @@ fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyE
                 slot.flag = !slot.flag;
                 Reaction::Changed(key)
             }
-            (_, Some(step)) => walk(description, input, step),
             _ => Reaction::Ignored,
         },
         Kind::Dropdown => match (event.code, step) {
@@ -121,7 +115,6 @@ fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyE
                 slot.cursor = slot.cursor.saturating_add_signed(step).min(last);
                 Reaction::Handled
             }
-            (_, Some(step)) => walk(description, input, step),
             _ => Reaction::Ignored,
         },
         Kind::Radio => match step {
@@ -141,8 +134,7 @@ fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyE
                 slot.cursor = to;
                 Reaction::Changed(key)
             }
-            Some(step) => walk(description, input, step),
-            None => Reaction::Ignored,
+            _ => Reaction::Ignored,
         },
         Kind::Ticks if event.code == KeyCode::Char(' ') => tick_at_cursor(field, input),
         Kind::Ticks | Kind::List => list_key(field, input, event, step),
@@ -582,12 +574,7 @@ fn wheel(
             _ => {}
         }
     }
-    // Anywhere else on the form the wheel moves through it as Tab and Shift+Tab do, so the
-    // drawn part follows the focus and a form taller than the popup can be read to its end.
-    if target.is_none() {
-        return Reaction::Ignored;
-    }
-    walk(description, input, delta)
+    Reaction::Ignored
 }
 
 /// Pointer press, drag or release on the focused list's scrollbar (`tui-scrollbar`).
