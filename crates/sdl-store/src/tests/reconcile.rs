@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sdl_core::{DownloadOutcome, Format, GenreOutcome, Stage};
+use sdl_core::{DownloadOutcome, Format, GenreOutcome, ReviewChoice, Stage};
 
 use super::{OWN, TestResult, liked, list, nothing, song};
 use crate::{FileTags, KnownFile, SeenFile, Store};
@@ -199,5 +199,44 @@ fn a_song_already_none_found_stays_none_found_when_its_file_changed() -> TestRes
         store.known_files(&OWN)?.first().map(|file| file.size),
         Some(99)
     );
+    Ok(())
+}
+
+#[test]
+fn a_choice_for_a_song_no_longer_held_changes_nothing() -> TestResult {
+    let store = Store::open_in_memory()?;
+    list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
+    let claimed = store.claim(Stage::Download, 2)?;
+    for claim in &claimed {
+        store.settle_download(
+            &claim.id,
+            &DownloadOutcome::Held {
+                candidates: Vec::new(),
+                reason: "no result matched".into(),
+            },
+        )?;
+    }
+    store.reconcile(
+        &OWN,
+        Path::new(ROOT),
+        &[
+            seen("Artist/Album/Song a.opus", 10, 5, tags("Song a")),
+            seen("Artist/Album/Song b.opus", 10, 5, tags("Song b")),
+        ],
+    )?;
+    let [a, b] = &claimed[..] else {
+        return Err("expected two claims".into());
+    };
+
+    store.decide(
+        &a.id,
+        &ReviewChoice::PastedLink("https://music.youtube.com/watch?v=x".into()),
+    )?;
+    store.decide(&b.id, &ReviewChoice::Never)?;
+
+    let state = store.state(&OWN)?;
+    assert_eq!(state.sources.counts.downloaded, 2);
+    assert_eq!(state.sources.counts.queued, 0);
+    assert_eq!(state.library.total(), 2);
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Held songs and what is decided about them (F8, F14).
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sdl_core::{
     Attention, AttentionKind, Candidate, HeldSong, LibraryId, ReviewChoice, SongId, SongSource,
     Source, SourceId, WantedSong,
@@ -151,7 +151,7 @@ impl Store {
             conn.execute(
                 "UPDATE song SET state = 'wanted', route_kind = ?2, route_url = ?3,
                         reason = NULL, candidates = NULL
-                 WHERE uid = ?1",
+                 WHERE uid = ?1 AND state = 'held'",
                 params![song.0, kind, url],
             )?;
             Ok(())
@@ -162,9 +162,16 @@ impl Store {
     fn never(&self, song: &SongId) -> Result<(), StoreError> {
         self.with(|conn| {
             let tx = conn.transaction()?;
-            let n: i64 = tx.query_row("SELECT n FROM song WHERE uid = ?1", [&song.0], |row| {
-                row.get(0)
-            })?;
+            let Some(n) = tx
+                .query_row(
+                    "SELECT n FROM song WHERE uid = ?1 AND state = 'held'",
+                    [&song.0],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT OR IGNORE INTO never (library, key)
                  SELECT library, key FROM song_key WHERE song = ?1",
