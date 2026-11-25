@@ -1,8 +1,4 @@
-//! Plain-text helpers for sizes, ages and time estimates (counts are `sdl_core::words`).
-
-use std::time::Duration;
-
-use sdl_core::LibraryId;
+//! Plain-text helpers for sizes and dates (counts are `sdl_core::words`).
 
 /// A size in decimal units with one decimal: `0 B`, `950 B`, `4.2 GB`.
 #[must_use]
@@ -27,59 +23,14 @@ pub fn bytes(n: u64) -> String {
     format!("{whole}.{tenth} {name}")
 }
 
-/// `library Sam` for another person's library; `None` for the owner's own, which is never named
-/// where it would only be noise.
+/// A day as it reads on a destination's line: `12/11`. Empty when it cannot be told.
 #[must_use]
-pub fn library_words(library: &LibraryId) -> Option<String> {
-    match library {
-        LibraryId::Own => None,
-        LibraryId::Other(name) => Some(format!("library {name}")),
-    }
-}
-
-/// A moment as the clock and date read here: `14:05 21/11/2026`. Empty when it cannot be told.
-#[must_use]
-pub fn stamp(at: u64) -> String {
+pub fn day(at: u64) -> String {
     use chrono::TimeZone as _;
     i64::try_from(at)
         .ok()
         .and_then(|secs| chrono::Local.timestamp_opt(secs, 0).single())
-        .map_or_else(String::new, |when| {
-            when.format("%H:%M %d/%m/%Y").to_string()
-        })
-}
-
-/// The time-estimate line for a running task; `left` is `None` until something is done.
-#[must_use]
-pub fn estimate_text(left: Option<Duration>) -> String {
-    match left {
-        None => "estimating time left".to_owned(),
-        Some(left) => format!("{} left", duration_text(left)),
-    }
-}
-
-/// A rough duration in words: `under a minute`, `about 3 min`, `about 2 h 5 min`.
-#[must_use]
-pub fn duration_text(d: Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 60 {
-        "under a minute".to_owned()
-    } else if secs < 3_600 {
-        format!("about {} min", secs / 60)
-    } else {
-        format!("about {} h {} min", secs / 3_600, (secs % 3_600) / 60)
-    }
-}
-
-/// Whole percent of `done` in `total`, 0 to 100.
-#[must_use]
-pub fn percent(done: usize, total: usize) -> u16 {
-    let pct = u128::try_from(done.min(total))
-        .ok()
-        .and_then(|d| d.checked_mul(100))
-        .and_then(|n| n.checked_div(u128::try_from(total).ok()?))
-        .unwrap_or(0);
-    u16::try_from(pct.min(100)).unwrap_or(100)
+        .map_or_else(String::new, |when| when.format("%d/%m").to_string())
 }
 
 #[cfg(test)]
@@ -87,7 +38,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_and_sizes_in_words() {
+    fn sizes_in_words() {
         assert_eq!(bytes(0), "0 B");
         assert_eq!(bytes(999), "999 B");
         assert_eq!(bytes(1_000), "1.0 KB");
@@ -96,27 +47,9 @@ mod tests {
     }
 
     #[test]
-    fn estimate_wording() {
-        assert_eq!(estimate_text(None), "estimating time left");
-        assert_eq!(
-            estimate_text(Some(Duration::from_mins(5))),
-            "about 5 min left"
-        );
-        assert_eq!(duration_text(Duration::from_mins(125)), "about 2 h 5 min");
-    }
-
-    #[test]
-    fn a_stamp_is_a_clock_time_and_a_date() {
-        let shown = stamp(1_795_000_000);
-        assert_eq!(shown.len(), "14:05 21/11/2026".len(), "{shown}");
-        assert_eq!(shown.matches('/').count(), 2);
-        assert_eq!(shown.matches(':').count(), 1);
-    }
-
-    #[test]
-    fn percent_is_clamped() {
-        assert_eq!(percent(0, 0), 0);
-        assert_eq!(percent(1, 4), 25);
-        assert_eq!(percent(9, 4), 100);
+    fn a_day_is_day_and_month() {
+        let shown = day(1_795_000_000);
+        assert_eq!(shown.len(), "12/11".len(), "{shown}");
+        assert_eq!(shown.matches('/').count(), 1);
     }
 }

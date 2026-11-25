@@ -1,4 +1,5 @@
-//! `sdl` entry point.
+//! `sdl` entry point. The join lane wires the pipeline's runner to the screen; until then the
+//! screen is handed the screen end of a handle whose pipeline end stays here.
 
 use color_eyre::Section as _;
 use color_eyre::eyre::Result;
@@ -20,7 +21,8 @@ async fn main() -> Result<()> {
         let advice = config_advice(&error);
         color_eyre::Report::from(error).suggestion(advice)
     })?;
-    sdl::screen::run(config).await
+    let (screen, _pipeline) = sdl_core::connect();
+    sdl::screen::run(screen, config.animations).await
 }
 
 fn config_advice(error: &ConfigError) -> &'static str {

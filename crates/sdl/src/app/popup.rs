@@ -1,153 +1,143 @@
-//! The popups the app can have open, as data. The screen draws them; `App::update` opens and
-//! closes them. At most one is on top; the others wait under it (a confirmation over a form).
+//! The popups the app can have open, as data. The view draws them; [`super::App`] opens, feeds
+//! and closes them. At most one is on top; the others wait under it.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use sdl_core::{ErrorInfo, TaskId};
+use sdl_core::{Device, ReviewChoice, SongId};
+use sdl_form::Input;
 
-use crate::dialogs::Dialog;
+/// The Sources form: its input, and whether the state has shown the form yet.
+#[derive(Debug, Default)]
+pub struct SourcesPopup {
+    /// What was typed and ticked.
+    pub input: Input,
+    /// Whether the state has held the form since it was opened; once it has, the form closing in
+    /// the state closes the popup.
+    pub seen: bool,
+    /// Whether the ticks have been set from the state yet.
+    pub prepared: bool,
+}
 
-/// A yes-or-no question (F1 Confirmations).
+/// The Destinations form: its input, whether the state has held the form yet, and whether what is
+/// on show has been sent once.
+#[derive(Debug, Default)]
+pub struct DestinationsPopup {
+    /// What was typed and chosen.
+    pub input: Input,
+    /// Whether the state has held the form since it was opened.
+    pub seen: bool,
+    /// Whether what is on show has been sent since the form arrived.
+    pub shown: bool,
+}
+
+/// The question "Eject <device>?" (F10).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Confirm {
-    /// `s` on a running function: "Stop <name>?". Yes stops it.
-    Stop(TaskId),
-    /// `q` while a function runs: "Quit and stop <names>?". Yes stops them and quits.
-    Quit,
-    /// After a completed device sync: "Eject <device>?". Yes asks the runner to eject, and so
-    /// does the countdown reaching `deadline` (F10).
-    Eject {
-        /// The device's name.
-        device: String,
-        /// When the countdown reaches zero.
-        deadline: Instant,
-    },
-    /// Sync Spotify needs the browser: "Sync Spotify opens your browser to sign in", with
-    /// Continue (sends `Go`) and Cancel (sends `Cancel`).
-    Browser,
+pub struct EjectPopup {
+    /// The player to eject.
+    pub device: Device,
+    /// Whether the Eject button has the focus; the question starts on the answer that does no
+    /// damage.
+    pub yes: bool,
+    /// Whether the state offered the eject (it goes when the offer goes), rather than `e`.
+    pub offered: bool,
+    /// When the countdown started: while the question is on top; `None` while it waits under
+    /// another popup, and it starts again from the full time when it is back on top.
+    pub since: Option<Instant>,
 }
 
 /// How long the eject question waits before it ejects by itself (F10).
 pub const EJECT_COUNTDOWN: Duration = Duration::from_secs(30);
 
-/// When a countdown that starts at `now` ends.
-#[must_use]
-pub fn deadline_from(now: Instant) -> Instant {
-    now.checked_add(EJECT_COUNTDOWN).unwrap_or(now)
-}
-
-impl Confirm {
-    /// The eject question for `device`, asked at `now`.
+impl EjectPopup {
+    /// A question about `device`, with the focus on "Keep mounted".
     #[must_use]
-    pub fn eject(device: String, now: Instant) -> Self {
-        Self::Eject {
+    pub const fn new(device: Device, offered: bool) -> Self {
+        Self {
             device,
-            deadline: deadline_from(now),
+            yes: false,
+            offered,
+            since: None,
         }
     }
 
-    /// Whole seconds the countdown of the eject question has left at `now`, rounded up; `None`
-    /// for any other question.
+    /// How long until the countdown's number changes.
     #[must_use]
-    pub fn seconds_left(&self, now: Instant) -> Option<u64> {
-        let Self::Eject { deadline, .. } = self else {
-            return None;
-        };
-        let left = deadline.saturating_duration_since(now);
-        Some(
-            left.as_secs()
-                .saturating_add(u64::from(left.subsec_nanos() > 0)),
-        )
-    }
-
-    /// How long until the countdown's number changes, or `None` for any other question.
-    #[must_use]
-    pub fn next_second(&self, now: Instant) -> Option<Duration> {
-        let Self::Eject { deadline, .. } = self else {
-            return None;
-        };
-        let left = deadline.saturating_duration_since(now);
-        Some(match left.subsec_nanos() {
+    pub fn until_next_second(&self, now: Instant) -> Duration {
+        let spent = self
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        let left = EJECT_COUNTDOWN.saturating_sub(spent);
+        match left.subsec_nanos() {
             0 if left.is_zero() => Duration::ZERO,
             0 => Duration::from_secs(1),
             nanos => Duration::new(0, nanos),
-        })
+        }
     }
 
-    /// Whether the countdown has reached zero at `now`.
+    /// Whole seconds the countdown has left at `now`, rounded up.
     #[must_use]
-    pub fn expired(&self, now: Instant) -> bool {
-        self.seconds_left(now) == Some(0)
-    }
-
-    /// The answer that has the focus when the question opens: the safe "no" where yes does damage
-    /// that cannot be undone (stopping a run, quitting while one runs, ejecting), and "yes" to opening the browser, which the owner asked for by choosing
-    /// Sync Spotify. Enter presses the focused button, so it does what is shown.
-    #[must_use]
-    pub fn enter_answers_yes(&self) -> bool {
-        matches!(self, Self::Browser)
+    pub fn seconds_left(&self, now: Instant) -> u64 {
+        let spent = self
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        let left = EJECT_COUNTDOWN.saturating_sub(spent);
+        left.as_secs()
+            .saturating_add(u64::from(left.subsec_nanos() > 0))
     }
 }
 
-/// A popup that only waits, with a spinner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Waiting {
-    /// "Waiting for you to allow access in the browser", with Cancel (sends `Cancel`).
-    Browser,
-    /// "Ejecting <device>", until the runner's eject future ends. Esc (or Hide) only hides it:
-    /// the eject goes on, and a failure still shows when it comes.
-    Eject(String),
+/// The detail of one held song in Review: which song, and what was chosen for it so far.
+#[derive(Debug)]
+pub struct ReviewDetail {
+    /// The song shown.
+    pub song: SongId,
+    /// What was chosen and typed.
+    pub input: Input,
 }
 
-/// One open popup.
+/// Review (F8): the list of held songs, one song's detail while it is shown, and the choices made.
+#[derive(Debug, Default)]
+pub struct ReviewPopup {
+    /// The list's filter, highlight and so on.
+    pub list: Input,
+    /// The song whose detail is shown, if one is.
+    pub detail: Option<ReviewDetail>,
+    /// The choice made so far for each song.
+    pub chosen: BTreeMap<SongId, ReviewChoice>,
+    /// Whether the state has held Review's songs since it was opened.
+    pub seen: bool,
+}
+
+/// One open popup. The last one in [`super::App::popups`] is on top.
 #[derive(Debug)]
 pub enum Popup {
-    /// A function's form (and, for Review, its list and its detail).
-    Dialog(Box<Dialog>),
-    /// The held and failed items of a function's last or current run; `scroll` is the first line
-    /// shown.
-    Attention {
-        /// Whose items.
-        task: TaskId,
-        /// First line shown.
-        scroll: usize,
-    },
-    /// A yes-or-no question, and whether its Yes button has the focus (Left, Right and Tab move
-    /// it; Enter presses the focused one).
-    Confirm(Confirm, bool),
-    /// What went wrong and what to do.
-    Error(ErrorInfo),
-    /// The eject succeeded: the named device is safe to unplug. Shown even when the waiting
-    /// popup was hidden, so the owner is always told.
-    Ejected(String),
-    /// Every key and mouse action; `scroll` is the first line shown.
+    /// Every key, mouse action and glyph; `scroll` is the first line shown.
     Help {
         /// First line shown.
         scroll: usize,
     },
-    /// Waiting for something outside the form.
-    Waiting(Waiting),
-}
-
-impl Popup {
-    /// The question `confirm`, with the focus on the answer it starts on.
-    #[must_use]
-    pub fn ask(confirm: Confirm) -> Self {
-        let yes = confirm.enter_answers_yes();
-        Self::Confirm(confirm, yes)
-    }
-
-    /// Whether the popup shows a spinner (so the spinner timer runs).
-    #[must_use]
-    pub fn shows_spinner(&self) -> bool {
-        match self {
-            Self::Dialog(dialog) => dialog.form().is_animating(),
-            Self::Waiting(_) => true,
-            Self::Attention { .. }
-            | Self::Confirm(..)
-            | Self::Error(_)
-            | Self::Ejected(_)
-            | Self::Help { .. } => false,
-        }
-    }
+    /// The Sources form (F4).
+    Sources(SourcesPopup),
+    /// The paste box (F5): its input.
+    Paste(Input),
+    /// Review (F8).
+    Review(ReviewPopup),
+    /// The library chooser (F12): its input.
+    Library(Input),
+    /// The Destinations form (F10).
+    Destinations(DestinationsPopup),
+    /// The attention list (F1); `scroll` is the first line shown.
+    Attention {
+        /// First line shown.
+        scroll: usize,
+    },
+    /// The eject question (F10).
+    Eject(EjectPopup),
+    /// The question before quitting while something runs; whether its Quit button has the
+    /// focus.
+    Quit {
+        /// Whether Quit has the focus; the question starts on the answer that does no damage.
+        yes: bool,
+    },
 }

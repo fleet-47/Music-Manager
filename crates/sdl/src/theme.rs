@@ -164,6 +164,18 @@ impl Theme {
         self.colour.then(|| PALETTE.mocha.colors.base.into())
     }
 
+    /// The unfilled part of a bar: `surface1`. Without colour the shade character alone tells.
+    #[must_use]
+    pub fn unfilled(self) -> Style {
+        self.fg(PALETTE.mocha.colors.surface1)
+    }
+
+    /// A player's storage meter: `mauve`.
+    #[must_use]
+    pub fn meter(self) -> Style {
+        self.fg(PALETTE.mocha.colors.mauve)
+    }
+
     /// A progress bar: the running colour on the selected-row background. Without colour the
     /// filled part is reversed so it stays visible.
     #[must_use]

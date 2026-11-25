@@ -1,106 +1,90 @@
-//! The app state and its messages, free of drawing code. The screen draws an [`App`]; the dialogs
-//! (the five functions' forms) are held in its popups; [`App::update`] is the one place a
-//! [`Msg`] changes anything.
-//!
-//! Ownership of the files here: `view`, `rows`, `wake`, `popup`, `msg` and this file are the
-//! contract (changing them is a contract change); `update.rs` belongs to the screen.
+//! The app's own state and what it turns input into. It keeps the latest [`State`] the pipeline
+//! published and its own view state: what is chosen, which popups are open, each open form's
+//! input. [`App::update`] is the one place a [`Msg`] changes anything; it answers with the
+//! [`Cmd`]s to carry out.
 
-pub mod msg;
-pub mod popup;
-pub mod rows;
-pub mod update;
-pub mod view;
-pub mod wake;
-
-use std::path::PathBuf;
 use std::time::Instant;
 
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Size;
-use sdl_core::{ReviewList, State, TaskId};
+use sdl_core::{Command, DestinationId, ErrorInfo, InstallOutcome, SourceId, State, Tool};
 use sdl_form::HitMap;
 
-pub use msg::{Cmd, Msg};
-pub use popup::{Confirm, Popup, Waiting};
-pub use view::{FunctionView, Phase};
+use crate::rate::Rate;
 
-/// Fewer columns than this: the cards stack in one column instead of the grid (F1).
-pub const GRID_MIN_COLS: u16 = 72;
+mod destinations;
+mod forms;
+mod keys;
+mod library;
+mod mouse;
+mod popup;
+mod review;
+mod scroll;
 
-/// Rows the card grid needs: two cards of seven rows.
-pub const GRID_ROWS: u16 = 14;
+pub use forms::describe;
+pub use popup::{
+    DestinationsPopup, EJECT_COUNTDOWN, EjectPopup, Popup, ReviewDetail, ReviewPopup, SourcesPopup,
+};
 
-/// Rows the stacked cards need: five cards of four rows.
-pub const STACK_ROWS: u16 = 20;
-
-/// How the home screen is laid out for the terminal's size (F1).
+/// The three stage cards, left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Home {
-    /// Cards in three columns: bring music in, check, take music out.
-    Grid,
-    /// Cards in one column.
-    Stack,
-    /// One line per function: the terminal is too short for cards.
-    List,
+pub enum Card {
+    /// Everything that brings music in.
+    Sources,
+    /// The chosen library and its genres.
+    Library,
+    /// Players and folders that take music out.
+    Destinations,
 }
 
-/// The time, read once per message by the loop so the app itself never reads a clock.
-#[derive(Debug, Clone, Copy)]
-pub struct Clock {
-    /// Monotonic, for elapsed time and the time estimate.
-    pub instant: Instant,
-    /// Seconds since the Unix epoch, for "5 min ago".
-    pub epoch: u64,
+/// An input to the app.
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// A key press (the loop drops releases).
+    Key(KeyEvent),
+    /// A mouse event, tested against the rectangles the last frame drew.
+    Mouse(MouseEvent),
+    /// Pasted text (bracketed paste).
+    Paste(String),
+    /// The terminal changed size.
+    Resize(Size),
+    /// The pipeline published a new state.
+    State(Box<State>),
+    /// A timer the app asked for fired.
+    Wake,
 }
 
-/// What the runner keeps, as the app last saw it.
-#[derive(Debug, Clone, Default)]
-pub struct Settings {
-    /// `state.toml`: remembered choices, the last-run lines.
-    pub state: State,
-    /// `review.toml`: the held songs.
-    pub review: ReviewList,
-    /// The library folder (`music_root`), for notes that name it.
-    pub music_root: PathBuf,
+/// Something the app asks the event loop to do, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cmd {
+    /// Send this command to the pipeline.
+    Send(Command),
+    /// Open a link in the browser.
+    Open(String),
 }
 
 /// What a click on the main screen means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTarget {
-    /// A function's card (or its row on a short screen): a click selects it; a second click
-    /// runs it.
-    Row(TaskId),
+    /// A card.
+    Card(Card),
+    /// A line of a card's list, counted from the first line of the whole list.
+    Line(Card, usize),
 }
 
-/// What a click in a plain popup (confirmation, error, help, attention list) means.
+/// What a click in a plain popup (a question, the attention list, help) means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupTarget {
-    /// Yes, Continue.
+    /// Yes, Eject.
     Yes,
-    /// No, Cancel.
+    /// No, Keep mounted.
     No,
     /// Close.
     Close,
-    /// An item of the attention list.
+    /// An item of a long list.
     Item(usize),
     /// The popup's scrollbar.
     Scrollbar,
-}
-
-/// The rectangles the last frame drew. Written by the screen after each draw, read by
-/// `App::update` for mouse events; everything else treats it as read-only.
-#[derive(Debug, Clone, Default)]
-pub struct Hits {
-    /// Main screen: one card per function, with its progress while it runs.
-    pub main: HitMap<MainTarget>,
-    /// The open dialog's form (`sdl_form::render`'s map).
-    pub form: HitMap<sdl_form::Target>,
-    /// A plain popup.
-    pub popup: HitMap<PopupTarget>,
-    /// The footer's hints, each with the key a click on it presses.
-    pub footer: HitMap<crossterm::event::KeyCode>,
-    /// Where each open popup's frame was drawn, bottom first, so a popup keeps its place while it
-    /// is open even when its content gets shorter.
-    pub anchors: Vec<Anchor>,
 }
 
 /// Where a popup's frame has its top left corner, and which popup that is.
@@ -112,146 +96,240 @@ pub struct Anchor {
     pub at: ratatui::layout::Position,
 }
 
+/// The rectangles the last frame drew. Written by the screen after each draw, read by
+/// [`App::update`] for mouse events.
+#[derive(Debug, Clone, Default)]
+pub struct Hits {
+    /// The cards and their lines.
+    pub main: HitMap<MainTarget>,
+    /// The footer's keys, each with the key a click on it presses.
+    pub footer: HitMap<KeyCode>,
+    /// A plain popup's buttons, items and scrollbar.
+    pub popup: HitMap<PopupTarget>,
+    /// The open form's elements (`sdl_form::render`'s map), for the popup on top.
+    pub form: HitMap<sdl_form::Target>,
+    /// Where each open popup's frame was drawn, bottom first, so a popup keeps its place while it
+    /// is open even when its content gets shorter.
+    pub anchors: Vec<Anchor>,
+}
+
+/// What the app has asked for and not seen the end of.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked {
+    /// A tools install has not ended yet.
+    pub installing: bool,
+    /// The eject offer the state still holds has been answered, so it is not asked again.
+    pub eject_answered: bool,
+}
+
 /// The whole app state.
 #[derive(Debug)]
 pub struct App {
-    /// What the runner keeps.
-    pub settings: Settings,
-    /// One view per function, in [`TaskId::ALL`] order.
-    pub views: Vec<FunctionView>,
-    /// The function selected on the main screen.
-    pub selected: TaskId,
-    /// Open popups; the last is on top.
-    pub popups: Vec<Popup>,
+    /// The latest state the pipeline published.
+    pub state: State,
     /// The terminal size at the last draw or resize.
     pub size: Size,
     /// Whether effects may play (config `animations`, and `NO_COLOR` unset).
     pub animations: bool,
-    /// Whether a `tachyonfx` effect is playing; written by the screen after each draw, read by
-    /// [`wake::next_wake`].
-    pub animating: bool,
     /// The time at the last message.
-    pub clock: Clock,
+    pub now: Instant,
+    /// The rate of each card's songs finished, in card order.
+    pub rates: [Rate; 3],
+    /// Spinner step: advances once for each new song the genre stage takes in hand.
+    pub spin: usize,
+    /// Whether an effect is playing; written by the screen after each draw.
+    pub animating: bool,
+    /// The chosen card.
+    pub chosen: Card,
+    /// The source line the keyboard is on; `None` until it moves.
+    pub source: Option<SourceId>,
+    /// The destination line the keyboard is on; `None` until it moves.
+    pub destination: Option<DestinationId>,
+    /// Open popups; the last is on top.
+    pub popups: Vec<Popup>,
     /// What the last frame drew.
     pub hits: Hits,
-    /// Functions whose run ended since the screen last looked, so it flashes their rows once; the
-    /// screen takes them ([`App::take_ended`]).
-    pub ended: Vec<TaskId>,
-    /// Spinner step, advanced on each [`Msg::Wake`]; every spinner on screen shows this frame.
-    pub spin: usize,
-    /// The devices Sync device last offered, so the eject question can name the one that was
-    /// synced (`state.last_device`) after the run.
-    pub devices: Vec<sdl_core::Device>,
+    /// What the app has asked for and not seen the end of.
+    pub asked: Asked,
+    /// The identity of the player an eject was asked for, until it is gone.
+    pub ejecting: Option<String>,
+    /// The notice the owner closed that the state may still hold, so it is not shown again.
+    pub dismissed: Option<ErrorInfo>,
+
     /// Set when the app should leave the loop.
     pub quit: bool,
-    /// Functions whose run ended since the app started. A download's or a conversion's result
-    /// is worth showing only while it is fresh, so their cards show it for these alone.
-    pub fresh: Vec<TaskId>,
-    /// The tools the functions need that were not found on `PATH` at start (yt-dlp, ffmpeg,
-    /// deno). The home screen says so and offers to install them.
-    pub missing_tools: Vec<String>,
-    /// What the home screen says about the tools instead: installing, or how it ended.
-    pub tools_note: Option<String>,
-    /// The device of an eject the app asked for that has not ended yet, so quitting asks first
-    /// and waits.
-    pub ejecting: Option<String>,
 }
 
 impl App {
-    /// A new app with nothing open, the first function selected.
+    /// A new app with nothing open, Sources chosen, and the default state.
     #[must_use]
-    pub fn new(settings: Settings, animations: bool, size: Size, clock: Clock) -> Self {
+    pub fn new(size: Size, animations: bool) -> Self {
         Self {
-            settings,
-            views: TaskId::ALL.into_iter().map(FunctionView::new).collect(),
-            selected: TaskId::SyncSpotify,
-            popups: Vec::new(),
+            state: State::default(),
             size,
             animations,
-            animating: false,
-            clock,
-            hits: Hits::default(),
-            ended: Vec::new(),
+            now: Instant::now(),
+            rates: [Rate::default(), Rate::default(), Rate::default()],
             spin: 0,
-            devices: Vec::new(),
-            quit: false,
-            fresh: Vec::new(),
-            missing_tools: Vec::new(),
-            tools_note: None,
+            animating: false,
+            chosen: Card::Sources,
+            source: None,
+            destination: None,
+            popups: Vec::new(),
+            hits: Hits::default(),
+            asked: Asked::default(),
             ejecting: None,
+            dismissed: None,
+            quit: false,
         }
     }
 
-    /// The view of `task`.
-    #[must_use]
-    pub fn view(&self, task: TaskId) -> Option<&FunctionView> {
-        self.views.iter().find(|view| view.task == task)
+    /// Apply one message, and answer with what to carry out.
+    pub fn update(&mut self, msg: Msg, now: Instant) -> Vec<Cmd> {
+        self.now = now;
+        let mut commands = match msg {
+            Msg::Resize(size) => {
+                self.size = size;
+                Vec::new()
+            }
+            Msg::State(state) => {
+                if state.library.in_hand != self.state.library.in_hand {
+                    self.spin = self.spin.wrapping_add(1);
+                }
+                if state.tools != self.state.tools {
+                    self.asked.installing = false;
+                }
+                self.state = *state;
+                self.settle_eject();
+                if self.dismissed.as_ref() != self.state.notices.first() {
+                    self.dismissed = None;
+                }
+                self.observe();
+                self.sync_popups()
+            }
+            Msg::Key(key) => self.on_key(key),
+            Msg::Paste(text) => self.on_paste(&text),
+            Msg::Mouse(event) => self.on_mouse(event),
+            Msg::Wake => {
+                self.tick_forms();
+                Vec::new()
+            }
+        };
+        commands.extend(self.tick());
+        commands
     }
 
-    /// The view of `task`, to change.
-    pub fn view_mut(&mut self, task: TaskId) -> Option<&mut FunctionView> {
-        self.views.iter_mut().find(|view| view.task == task)
-    }
-
-    /// The functions whose run has started and not ended, in function order.
-    pub fn running(&self) -> impl Iterator<Item = &FunctionView> {
-        self.views.iter().filter(|view| view.is_running())
-    }
-
-    /// Whether some function runs (its card shows progress).
-    #[must_use]
-    pub fn anything_runs(&self) -> bool {
-        self.running().next().is_some()
-    }
-
-    /// Whether cards are on screen, so a running function shows its spinner, bar and time
-    /// estimate; the one-line list shows counts only.
-    #[must_use]
-    pub fn shows_detail(&self) -> bool {
-        self.home() != Home::List
-    }
-
-    /// The home screen's layout for the terminal's size: the grid when it fits, else the stack,
-    /// else one line per function. The footer and the tools line take their rows first.
-    #[must_use]
-    pub fn home(&self) -> Home {
-        let rows = self
-            .size
-            .height
-            .saturating_sub(1)
-            .saturating_sub(u16::from(self.tools_banner().is_some()));
-        if self.size.width >= GRID_MIN_COLS && rows >= GRID_ROWS {
-            Home::Grid
-        } else if rows >= STACK_ROWS {
-            Home::Stack
-        } else {
-            Home::List
+    /// Fold the songs finished that the state shows into each card's rate.
+    fn observe(&mut self) {
+        let sources = self.state.sources.counts.downloaded;
+        let library = self.state.library.genres.has;
+        let destination = self
+            .destination_index()
+            .and_then(|at| self.state.destinations.lines.get(at))
+            .map_or(0, |line| line.songs_there);
+        for (rate, finished) in self.rates.iter_mut().zip([sources, library, destination]) {
+            rate.observe(self.now, finished);
         }
     }
 
-    /// The line the home screen shows about missing tools, when there is something to say.
+    /// The line of the Destinations card the keyboard is on: the one it moved to, else at start
+    /// the plugged-in player, else the one last synced, else the first.
+    #[must_use]
+    pub fn destination_index(&self) -> Option<usize> {
+        let lines = &self.state.destinations.lines;
+        let moved = self
+            .destination
+            .as_ref()
+            .and_then(|id| lines.iter().position(|line| line.destination.id == *id));
+        moved
+            .or_else(|| lines.iter().position(|line| line.plugged_in))
+            .or_else(|| {
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, line)| line.last_sync.map(|synced| (synced, at)))
+                    .max()
+                    .map(|(_, at)| at)
+            })
+            .or_else(|| (!lines.is_empty()).then_some(0))
+    }
+
+    /// What the first rows of the home screen say about the tools (F13): the missing ones with
+    /// the key that installs them, or how an install ended; `None` when all are found.
     #[must_use]
     pub fn tools_banner(&self) -> Option<String> {
-        if let Some(note) = &self.tools_note {
-            return Some(note.clone());
+        let tools = &self.state.tools;
+        match &tools.install {
+            Some(InstallOutcome::NotOnPathYet) => {
+                return Some(
+                    "Installed, but not on PATH yet. Start sdl again with mise run tui.".to_owned(),
+                );
+            }
+            Some(InstallOutcome::Failed(said)) => return Some(said.clone()),
+            None => {}
         }
-        if self.missing_tools.is_empty() {
+        if tools.missing.is_empty() {
             return None;
         }
+        let names: Vec<&str> = tools
+            .missing
+            .iter()
+            .map(|tool| match tool {
+                Tool::YtDlp => "yt-dlp",
+                Tool::Ffmpeg => "ffmpeg",
+                Tool::Deno => "deno",
+            })
+            .collect();
         Some(format!(
             "{} not found on PATH. Press i to install with mise.",
-            self.missing_tools.join(", ")
+            names.join(", ")
         ))
+    }
+
+    /// What would have to be waited for if the app quit now: a sync out, an eject, a tools
+    /// install.
+    #[must_use]
+    pub fn running(&self) -> Vec<&'static str> {
+        let mut running = Vec::new();
+        if self.state.destinations.sync_out_running {
+            running.push("a sync out");
+        }
+        if self.ejecting.is_some() {
+            running.push("an eject");
+        }
+        if self.asked.installing {
+            running.push("a tools install");
+        }
+        running
+    }
+
+    /// An eject ends when the player is gone, or something went wrong.
+    fn settle_eject(&mut self) {
+        let Some(id) = &self.ejecting else {
+            return;
+        };
+        let there = self
+            .state
+            .players
+            .iter()
+            .any(|player| player.id() == id && player.not_mounted.is_none());
+        if !there || !self.state.notices.is_empty() {
+            self.ejecting = None;
+        }
+    }
+
+    /// The notice shown now: the oldest the state holds, unless the owner has closed it.
+    #[must_use]
+    pub fn notice(&self) -> Option<&ErrorInfo> {
+        self.state
+            .notices
+            .first()
+            .filter(|oldest| self.dismissed.as_ref() != Some(*oldest))
     }
 
     /// The popup on top.
     #[must_use]
     pub fn top(&self) -> Option<&Popup> {
         self.popups.last()
-    }
-
-    /// Take the functions whose run ended since the last call.
-    pub fn take_ended(&mut self) -> Vec<TaskId> {
-        std::mem::take(&mut self.ended)
     }
 }

@@ -1,27 +1,21 @@
-//! Popups (F1): centred with `tui-popup`; long content scrolls with `tui-scrollview` and
-//! `tui-scrollbar`. A dialog's form is drawn by `sdl_form::render` inside the popup; every other
-//! popup is wrapped text with buttons that name their key. Only the top popup records rectangles
-//! to click.
-//!
-//! [`extent`] is the pure half of a scrolling popup: how long its content is and how much of it
-//! shows, so keys and clicks clamp the scroll against the same numbers the drawing uses.
-
-use std::time::Instant;
+//! Popups (F1): centred with `tui-popup`. A form's description is drawn by `sdl_form::render`
+//! inside the popup. Each popup keeps its place while it is open. Only the top popup records
+//! rectangles to click.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Position, Rect, Size};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, StatefulWidget, Widget, Wrap};
-use sdl_core::{Attention, AttentionKind, TaskId};
-use sdl_form::HitMap;
+use sdl_core::{AttentionKind, SongList, State};
+use sdl_form::{Description, HitMap, Input, Target};
 use tui_popup::{KnownSizeWrapper, Popup as Chrome};
 use tui_scrollbar::{ScrollBar, ScrollLengths};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
-use super::keys::{BINDINGS, Scope};
-use super::theme::Theme;
-use crate::app::{Anchor, App, Confirm, Hits, Popup, PopupTarget, Waiting};
+use crate::app::{Anchor, App, EjectPopup, Hits, Popup, PopupTarget, describe};
+use crate::keys::HELP;
+use crate::theme::Theme;
 
 /// Widest a plain popup gets, in columns.
 const PLAIN_WIDTH: u16 = 60;
@@ -39,7 +33,7 @@ pub struct Extent {
     pub content: usize,
     /// Rows shown at once.
     pub viewport: usize,
-    /// First wrapped line and wrapped length of each clickable item (attention items).
+    /// First wrapped line and wrapped length of each clickable item.
     pub items: Vec<(usize, usize)>,
 }
 
@@ -51,30 +45,71 @@ impl Extent {
     }
 }
 
-/// The content of a scrolling popup as blocks of lines. A block is never split by a wrapped
-/// line count of another, so a block's wrapped length is its own.
+/// The content of a scrolling popup as blocks of lines. A block is never split by a wrapped line
+/// count of another, so a block's wrapped length is its own.
 struct Content {
     title: String,
     blocks: Vec<Vec<Line<'static>>>,
     clickable: bool,
 }
 
+fn attention_content(state: &State, theme: Theme) -> Content {
+    let songs = match &state.songs_open {
+        Some(SongList::Attention(songs)) => songs.to_vec(),
+        _ => Vec::new(),
+    };
+    let clickable = !songs.is_empty();
+    let blocks = if songs.is_empty() {
+        vec![vec![Line::styled(
+            "Nothing needs attention.",
+            theme.secondary(),
+        )]]
+    } else {
+        songs
+            .into_iter()
+            .map(|song| {
+                let style = match song.kind {
+                    AttentionKind::Held => theme.attention(),
+                    AttentionKind::Failed => theme.failed(),
+                };
+                let who = if song.artist.is_empty() {
+                    song.title
+                } else {
+                    format!("{} · {}", song.title, song.artist)
+                };
+                vec![
+                    Line::styled(who, style),
+                    Line::styled(song.reason, theme.secondary()),
+                    Line::default(),
+                ]
+            })
+            .collect()
+    };
+    Content {
+        title: "Attention".to_owned(),
+        blocks,
+        clickable,
+    }
+}
+
 fn help_content(theme: Theme) -> Content {
-    let blocks = Scope::ALL
-        .into_iter()
-        .map(|scope| {
-            let mut lines = vec![Line::styled(scope.title(), theme.heading())];
-            lines.extend(
-                BINDINGS
-                    .iter()
-                    .filter(|binding| binding.scope == scope)
-                    .map(|binding| {
-                        Line::from(vec![
-                            Span::styled(format!("{:<13} ", binding.key), theme.emphasis()),
-                            Span::styled(binding.what, theme.body()),
-                        ])
-                    }),
-            );
+    let blocks = HELP
+        .iter()
+        .map(|section| {
+            let mut lines = vec![Line::styled(section.title, theme.heading())];
+            lines.extend(section.entries.iter().map(|(key, words)| {
+                if section.glyphs {
+                    Line::from(vec![
+                        Span::styled(*key, theme.emphasis()),
+                        Span::styled(format!(" {words}"), theme.body()),
+                    ])
+                } else {
+                    Line::from(vec![
+                        Span::styled(format!("{key:<19} "), theme.emphasis()),
+                        Span::styled(*words, theme.body()),
+                    ])
+                }
+            }));
             lines.push(Line::default());
             lines
         })
@@ -86,61 +121,10 @@ fn help_content(theme: Theme) -> Content {
     }
 }
 
-/// The items of the function's current run while it runs, else of its saved last run.
-fn attention_items(app: &App, task: TaskId) -> Vec<Attention> {
-    let running = app.view(task).filter(|view| view.is_running());
-    match running {
-        Some(view) => view.state.attention.clone(),
-        None => app
-            .settings
-            .state
-            .last_run
-            .get(&task)
-            .map(|run| run.attention.clone())
-            .unwrap_or_default(),
-    }
-}
-
-fn attention_content(app: &App, task: TaskId, theme: Theme) -> Content {
-    let items = attention_items(app, task);
-    let clickable = !items.is_empty();
-    let blocks = if items.is_empty() {
-        vec![vec![Line::styled(
-            "Nothing needs attention.",
-            theme.secondary(),
-        )]]
-    } else {
-        items
-            .into_iter()
-            .map(|item| {
-                let style = match item.kind {
-                    AttentionKind::Held => theme.attention(),
-                    AttentionKind::Failed => theme.failed(),
-                };
-                let who = if item.artist.is_empty() {
-                    item.title
-                } else {
-                    format!("{} · {}", item.title, item.artist)
-                };
-                vec![
-                    Line::styled(who, style),
-                    Line::styled(item.reason, theme.secondary()),
-                    Line::default(),
-                ]
-            })
-            .collect()
-    };
-    Content {
-        title: format!("Attention · {}", task.name()),
-        blocks,
-        clickable,
-    }
-}
-
-fn content_of(app: &App, popup: &Popup, theme: Theme) -> Option<Content> {
+fn content_of(state: &State, popup: &Popup, theme: Theme) -> Option<Content> {
     match popup {
         Popup::Help { .. } => Some(help_content(theme)),
-        Popup::Attention { task, .. } => Some(attention_content(app, *task, theme)),
+        Popup::Attention { .. } => Some(attention_content(state, theme)),
         _ => None,
     }
 }
@@ -176,11 +160,10 @@ fn extent_of(content: &Content, area: Size) -> Extent {
     }
 }
 
-/// The extent of a scrolling popup (help, attention list) on a terminal of `area`; `None` for
-/// any other popup.
+/// The extent of a scrolling popup on a terminal of `area`; `None` for any other popup.
 #[must_use]
-pub fn extent(app: &App, popup: &Popup, area: Size) -> Option<Extent> {
-    content_of(app, popup, Theme::new(false)).map(|content| extent_of(&content, area))
+pub fn extent(state: &State, popup: &Popup, area: Size) -> Option<Extent> {
+    content_of(state, popup, Theme::new(false)).map(|content| extent_of(&content, area))
 }
 
 /// Where popups go: the screen above the footer, so the keys that work stay in view under any
@@ -191,104 +174,6 @@ fn room(frame: &Frame) -> Rect {
         height: area.height.saturating_sub(1),
         ..area
     }
-}
-
-/// Draw every open popup, bottom first, and record the top one's rectangles in `hits`. Returns
-/// the top popup's frame, so an effect can play over just it.
-pub fn draw(frame: &mut Frame, app: &App, theme: Theme, hits: &mut Hits) -> Option<Rect> {
-    let last = app.popups.len().saturating_sub(1);
-    let mut top = None;
-    let mut stack = Stack {
-        before: &app.hits.anchors,
-        now: &mut hits.anchors,
-    };
-    for (index, popup) in app.popups.iter().enumerate() {
-        let on_top = index == last;
-        let shown = match popup {
-            Popup::Dialog(dialog) => dialog_popup(
-                frame,
-                theme,
-                dialog.form(),
-                on_top.then_some(&mut hits.form),
-                &mut stack,
-            ),
-            Popup::Confirm(confirm, yes) => {
-                let words = question(confirm, app.clock.instant);
-                let buttons = [
-                    Button::new("y", words.yes, PopupTarget::Yes).focused_if(*yes),
-                    Button::new("n", words.no, PopupTarget::No).focused_if(!*yes),
-                ];
-                plain(
-                    frame,
-                    theme,
-                    words.title,
-                    &[words.text],
-                    &buttons,
-                    on_top.then_some(&mut hits.popup),
-                    &mut stack,
-                )
-            }
-            Popup::Error(info) => plain(
-                frame,
-                theme,
-                "Something went wrong",
-                &[info.message.clone(), info.advice.clone()],
-                &[Button::close()],
-                on_top.then_some(&mut hits.popup),
-                &mut stack,
-            ),
-            Popup::Ejected(device) => plain(
-                frame,
-                theme,
-                "Ejected",
-                &[format!("{device} is ejected. It is safe to unplug.")],
-                &[Button::close()],
-                on_top.then_some(&mut hits.popup),
-                &mut stack,
-            ),
-            Popup::Waiting(waiting) => {
-                let spinner = sdl_form::spinner(app.spin);
-                let (text, buttons) = match waiting {
-                    Waiting::Browser => (
-                        format!("{spinner} Waiting for you to allow access in the browser"),
-                        vec![Button::new("Esc", "Cancel", PopupTarget::No)],
-                    ),
-                    Waiting::Eject(device) => (
-                        format!(
-                            "{spinner} Ejecting {device}. You can hide this; you will be told when it is safe to unplug."
-                        ),
-                        vec![Button::new("Esc", "Hide", PopupTarget::Close)],
-                    ),
-                };
-                plain(
-                    frame,
-                    theme,
-                    "Please wait",
-                    &[text],
-                    &buttons,
-                    on_top.then_some(&mut hits.popup),
-                    &mut stack,
-                )
-            }
-            Popup::Help { scroll } | Popup::Attention { scroll, .. } => {
-                let Some(content) = content_of(app, popup, theme) else {
-                    continue;
-                };
-                scrolling(
-                    frame,
-                    theme,
-                    content,
-                    *scroll,
-                    on_top.then_some(&mut hits.popup),
-                    &mut stack,
-                )
-            }
-        };
-        if on_top {
-            top = Some(shown);
-        }
-    }
-    top
 }
 
 /// Where the open popups were drawn last frame, and where they are drawn in this one. Popups are
@@ -320,37 +205,8 @@ impl Stack<'_> {
     }
 }
 
-/// A dialog's form in its popup.
-fn dialog_popup(
-    frame: &mut Frame,
-    theme: Theme,
-    form: &sdl_form::Form,
-    hits: Option<&mut HitMap<sdl_form::Target>>,
-    stack: &mut Stack,
-) -> Rect {
-    let area = room(frame);
-    let wanted = sdl_form::size(form, area.width.saturating_sub(4));
-    let width = wanted.width.min(area.width.saturating_sub(2));
-    let height = wanted.height.min(area.height.saturating_sub(2));
-    let on_top = hits.is_some();
-    let body = FormBody {
-        form,
-        style: theme.form_style(),
-        hits,
-    };
-    show(
-        frame,
-        theme,
-        form.title(),
-        body,
-        (width, height),
-        on_top,
-        stack,
-    )
-}
-
-/// Draw `body` in a popup of `width` by `height`; the frame's rectangle. Only the popup on
-/// top has the focused border; the ones waiting under it have the plain one.
+/// Draw `body` in a popup of `width` by `height`; the frame's rectangle. Only the popup on top
+/// has the focused border.
 fn show<W: Widget>(
     frame: &mut Frame,
     theme: Theme,
@@ -377,78 +233,150 @@ fn show<W: Widget>(
     placed
 }
 
-/// A dialog's form as a popup body.
+/// A form as a popup body.
 struct FormBody<'a> {
-    form: &'a sdl_form::Form,
-    style: sdl_form::FormStyle,
-    hits: Option<&'a mut HitMap<sdl_form::Target>>,
+    description: &'a Description,
+    input: &'a Input,
+    theme: Theme,
+    hits: Option<&'a mut HitMap<Target>>,
 }
 
 impl Widget for FormBody<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let drawn = sdl_form::render(self.form, area, buf, &self.style);
+        let drawn = sdl_form::render(
+            self.description,
+            self.input,
+            area,
+            buf,
+            &self.theme.form_style(),
+        );
         if let Some(hits) = self.hits {
             *hits = drawn;
         }
     }
 }
 
-/// What a question says: its title, its text and its two answers. The popup and the footer both
-/// read it, so a button and its footer hint always say the same.
-#[derive(Debug, Clone)]
-pub struct Question {
-    /// The popup's title.
-    pub title: &'static str,
-    /// The question.
-    pub text: String,
-    /// The `y` button.
-    pub yes: &'static str,
-    /// The `n` button.
-    pub no: &'static str,
+/// Draw every open popup, bottom first, and record the top one's rectangles in `hits`. Returns
+/// the top popup's frame, so an effect can play over just it.
+pub fn draw(frame: &mut Frame, app: &App, theme: Theme, hits: &mut Hits) -> Option<Rect> {
+    let last = app.popups.len().saturating_sub(1);
+    let covered = app.notice().is_some();
+    let mut top = None;
+    let mut anchors = Vec::new();
+    let mut stack = Stack {
+        before: &app.hits.anchors,
+        now: &mut anchors,
+    };
+    for (index, popup) in app.popups.iter().enumerate() {
+        let on_top = index == last && !covered;
+        let Some((description, input)) = describe(&app.state, popup) else {
+            let popup_hits = on_top.then_some(&mut hits.popup);
+            let shown = plain_popup(frame, app, popup, theme, popup_hits, &mut stack);
+            if on_top {
+                top = shown;
+            }
+            continue;
+        };
+        let area = room(frame);
+        let wanted = sdl_form::size(&description, input, area.width.saturating_sub(4));
+        let width = wanted.width.min(area.width.saturating_sub(2));
+        let height = wanted.height.min(area.height.saturating_sub(2));
+        let body = FormBody {
+            description: &description,
+            input,
+            theme,
+            hits: on_top.then_some(&mut hits.form),
+        };
+        let title = description.title.clone();
+        let shown = show(
+            frame,
+            theme,
+            &title,
+            body,
+            (width, height),
+            on_top,
+            &mut stack,
+        );
+        if on_top {
+            top = Some(shown);
+        }
+    }
+    if let Some(notice) = app.notice() {
+        let paragraphs = [notice.message.clone(), notice.advice.clone()];
+        top = Some(plain(
+            frame,
+            theme,
+            "Something went wrong",
+            &paragraphs,
+            &[Button::close()],
+            Some(&mut hits.popup),
+            &mut stack,
+        ));
+    }
+    hits.anchors = anchors;
+    top
 }
 
-/// The words of `confirm` as they read at `now` (the eject question counts down).
-#[must_use]
-pub fn question(confirm: &Confirm, now: Instant) -> Question {
-    let (title, text, yes, no) = match confirm {
-        Confirm::Stop(task) => (
-            "Stop?",
-            format!("Stop {}? What is finished stays.", task.name()),
-            "Stop",
-            "Keep going",
-        ),
-        Confirm::Quit => (
-            "Quit?",
-            "Something is still running. Quit and stop it? What is finished stays.".to_owned(),
-            "Quit",
-            "Keep going",
-        ),
-        Confirm::Eject { device, .. } => (
-            "Eject?",
-            format!(
-                "Eject {device}? Ejecting by itself in {} s.",
-                confirm.seconds_left(now).unwrap_or_default()
-            ),
-            "Eject",
-            "Keep mounted",
-        ),
-        Confirm::Browser => (
-            "Sign in",
-            "Sync Spotify opens your browser to sign in.".to_owned(),
-            "Continue",
-            "Cancel",
-        ),
-    };
-    Question {
-        title,
-        text,
-        yes,
-        no,
+/// A popup that is not a form: a question, or long content that scrolls.
+fn plain_popup(
+    frame: &mut Frame,
+    app: &App,
+    popup: &Popup,
+    theme: Theme,
+    hits: Option<&mut HitMap<PopupTarget>>,
+    stack: &mut Stack,
+) -> Option<Rect> {
+    match popup {
+        Popup::Eject(question) => {
+            let EjectPopup { device, yes, .. } = question;
+            let buttons = [
+                Button::new("y", "Eject", PopupTarget::Yes).focused_if(*yes),
+                Button::new("n", "Keep mounted", PopupTarget::No).focused_if(!*yes),
+            ];
+            Some(plain(
+                frame,
+                theme,
+                "Eject?",
+                &[
+                    format!("Eject {}?", device.name),
+                    format!(
+                        "Ejecting by itself in {} s.",
+                        question.seconds_left(app.now)
+                    ),
+                ],
+                &buttons,
+                hits,
+                stack,
+            ))
+        }
+        Popup::Quit { yes } => {
+            let buttons = [
+                Button::new("y", "Quit", PopupTarget::Yes).focused_if(*yes),
+                Button::new("n", "Keep going", PopupTarget::No).focused_if(!*yes),
+            ];
+            Some(plain(
+                frame,
+                theme,
+                "Quit?",
+                &[format!(
+                    "{} is still running. Quit anyway?",
+                    capital(&app.running().join(" and "))
+                )],
+                &buttons,
+                hits,
+                stack,
+            ))
+        }
+        Popup::Attention { scroll } | Popup::Help { scroll } => {
+            let content = content_of(&app.state, popup, theme)?;
+            Some(scrolling(frame, theme, content, *scroll, hits, stack))
+        }
+        _ => None,
     }
 }
 
-/// A popup button: the key that does the same, its words, what a click means, and whether it
-/// has the focus (drawn filled; Enter presses it, so Enter does what is shown).
+/// A popup button: the key that does the same, its words, what a click means, and whether it has
+/// the focus (drawn filled; Enter presses it, so Enter does what is shown).
 struct Button {
     key: &'static str,
     label: &'static str,
@@ -466,7 +394,7 @@ impl Button {
         }
     }
 
-    /// The Close button of messages, help and the attention list; Enter closes them too.
+    /// The Close button of messages and long lists; Enter closes them too.
     const fn close() -> Self {
         Self::new("Esc", "Close", PopupTarget::Close).focused_if(true)
     }
@@ -661,4 +589,13 @@ impl Widget for ScrollBody<'_> {
             *hits = drawn;
         }
     }
+}
+
+/// `a sync out` as `A sync out`.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
