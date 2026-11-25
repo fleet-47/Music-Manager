@@ -42,6 +42,12 @@ impl Rate {
         }
     }
 
+    /// Forget everything: what is counted is now something else (another library or line).
+    pub fn reset(&mut self) {
+        self.last = None;
+        self.events.clear();
+    }
+
     /// Songs finished in the last five minutes.
     fn recent(&self, now: Instant) -> u64 {
         self.events

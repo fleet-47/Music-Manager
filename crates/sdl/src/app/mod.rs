@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Size;
-use sdl_core::{Command, DestinationId, ErrorInfo, InstallOutcome, SourceId, State, Tool};
+use sdl_core::{
+    Command, DestinationId, ErrorInfo, InstallOutcome, LibraryId, SourceId, State, Tool,
+};
 use sdl_form::HitMap;
 
 use crate::rate::Rate;
@@ -135,6 +137,8 @@ pub struct App {
     pub now: Instant,
     /// The rate of each card's songs finished, in card order.
     pub rates: [Rate; 3],
+    /// What the rates were last counted for: the library, and the destination line.
+    observing: (LibraryId, Option<DestinationId>),
     /// Spinner step: advances once for each new song the genre stage takes in hand.
     pub spin: usize,
     /// Whether an effect is playing; written by the screen after each draw.
@@ -153,8 +157,8 @@ pub struct App {
     pub asked: Asked,
     /// The identity of the player an eject was asked for, until it is gone.
     pub ejecting: Option<String>,
-    /// The notice the owner closed that the state may still hold, so it is not shown again.
-    pub dismissed: Option<ErrorInfo>,
+    /// How many notices the state held when the owner closed the oldest, while it may still hold it.
+    pub dismissed: Option<usize>,
 
     /// Set when the app should leave the loop.
     pub quit: bool,
@@ -170,6 +174,7 @@ impl App {
             animations,
             now: Instant::now(),
             rates: [Rate::default(), Rate::default(), Rate::default()],
+            observing: (LibraryId::Own, None),
             spin: 0,
             animating: false,
             chosen: Card::Sources,
@@ -201,7 +206,10 @@ impl App {
                 }
                 self.state = *state;
                 self.settle_eject();
-                if self.dismissed.as_ref() != self.state.notices.first() {
+                if self
+                    .dismissed
+                    .is_some_and(|held| self.state.notices.len() < held)
+                {
                     self.dismissed = None;
                 }
                 self.observe();
@@ -223,10 +231,23 @@ impl App {
     fn observe(&mut self) {
         let sources = self.state.sources.counts.downloaded;
         let library = self.state.library.genres.has;
-        let destination = self
+        let line = self
             .destination_index()
-            .and_then(|at| self.state.destinations.lines.get(at))
-            .map_or(0, |line| line.songs_there);
+            .and_then(|at| self.state.destinations.lines.get(at));
+        let destination = line.map_or(0, |line| line.songs_there);
+        let now_on = (
+            self.state.chosen.clone(),
+            line.map(|line| line.destination.id.clone()),
+        );
+        // A count that belongs to another library or line is not songs finished.
+        if now_on.0 != self.observing.0 {
+            self.rates.iter_mut().for_each(Rate::reset);
+        } else if now_on.1 != self.observing.1
+            && let Some(rate) = self.rates.get_mut(2)
+        {
+            rate.reset();
+        }
+        self.observing = now_on;
         for (rate, finished) in self.rates.iter_mut().zip([sources, library, destination]) {
             rate.observe(self.now, finished);
         }
@@ -324,7 +345,7 @@ impl App {
         self.state
             .notices
             .first()
-            .filter(|oldest| self.dismissed.as_ref() != Some(*oldest))
+            .filter(|_| self.dismissed.is_none())
     }
 
     /// The popup on top.

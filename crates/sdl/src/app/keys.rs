@@ -58,9 +58,9 @@ impl App {
             return self.quit_or_ask();
         }
         // A notice is on top of everything.
-        if let Some(notice) = self.notice().cloned() {
+        if self.notice().is_some() {
             if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                self.dismissed = Some(notice);
+                self.dismissed = Some(self.state.notices.len());
                 return send(Command::DismissNotice);
             }
             return Vec::new();
