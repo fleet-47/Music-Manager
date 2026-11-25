@@ -1,0 +1,9 @@
+{
+  "tasks": {
+    "build": "deno run --allow-read --allow-write --allow-run build.ts",
+    "check": "deno check view.ts build.ts"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "dom"]
+  }
+}

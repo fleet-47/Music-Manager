@@ -6,6 +6,7 @@ export const meta = {
     { title: 'Build', detail: 'one Sonnet builder per lane: one failing test, then the code to pass it, per slice', model: 'sonnet' },
     { title: 'Review', detail: 'one Opus reviewer reads each finished lane once', model: 'opus' },
     { title: 'Fix', detail: 'one Sonnet fixer applies the review to the lane, once', model: 'sonnet' },
+    { title: 'Red team', detail: 'one Opus agent reads the whole diff from the spec commit to the end; reported, not acted on', model: 'opus' },
   ],
 }
 
@@ -14,6 +15,7 @@ export const meta = {
 //   spec: string,                      path of the build contract
 //   notes: string,                     repo facts every agent needs (toolchain path, and so on)
 //   dir: string,                       the working copy every lane shares (absolute path)
+//   base: string,                      the jj revision of the spec: the final red-team pass reads the diff from it to the working copy
 //   lanes: [{
 //     name: string,                    short name of the lane
 //     after: string[],                 lanes that must finish first: the crates this one compiles against
@@ -41,7 +43,8 @@ if (!lanes.length) {
 const SPEC = wave.spec || '.fleet/docs/SPEC-tui.md'
 const NOTES = wave.notes || ''
 const DIR = wave.dir || '.'
-const CHUNK = 4
+// One builder builds a whole lane (ruled 2026-11-25).
+const CHUNK = 100000
 
 // The lanes form a small graph: a lane starts when the lanes it compiles against have finished.
 const byName = new Map(lanes.map(l => [l.name, l]))
@@ -386,4 +389,30 @@ const results = await Promise.all(lanes.map(lane => run(lane)))
 const dropped = lanes.filter((_, i) => !results[i]).map(l => l.name)
 if (dropped.length) log(`Lanes that ended in an error and returned nothing: ${dropped.join(', ')}.`)
 
-return { ran: true, wave: wave.wave || null, lanes: results.filter(Boolean), dropped }
+// One pass over everything built, by one agent. Its findings are reported and nothing acts on them.
+const RED_TEAM_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string' },
+    findings: FINDINGS_SCHEMA.properties.findings,
+    not_covered: { type: 'string' },
+  },
+  required: ['verdict', 'findings', 'not_covered'],
+}
+let redTeam = null
+if (wave.base) {
+  const unfinished = results.filter(r => !r || r.stopped).length
+  redTeam = await agent([
+    `You are the one red-team reviewer of a whole rebuild. Read only: do not edit any file, do not run the build or the tests, do not start any program. Work inside ${DIR}.`,
+    `Everything built is the diff from the revision ${wave.base} (the build contract's own revision) to the working copy. See its outline with: jj diff --from ${wave.base} --to @ --stat   and read it with: jj diff --from ${wave.base} --to @ (give paths to read it a crate at a time). The lanes' revisions are listed by: jj log -r '${wave.base}::@'`,
+    `The build contract is ${SPEC} and the modules and what may talk to what are in .fleet/docs/architecture/architecture.ts. Read both first: here they are what you judge against.`,
+    NOTES ? `Repo facts:\n${NOTES}` : '',
+    unfinished ? `${unfinished} of ${lanes.length} lanes did not finish, so parts of the contract are not built. Say which in "not_covered"; do not report each missing behaviour as a finding.` : '',
+    'Each lane has already been reviewed by itself. Look for what a lane-by-lane review cannot see: where two crates disagree about a shared type or about who does what; a rule of the contract that no crate upholds or that two uphold differently; a path by which data is lost, half-written or duplicated across a crate edge, a restart or a cancel; state the screen shows that does not come from the store; a module that reports progress or knows something the architecture says it must never know; a second pathway for a behaviour that should have one; a test that would pass with the behaviour broken.',
+    `Answer these as well, in order:\n${QUESTIONS.map((q, i) => `${i + 1}. ${q}`).join('\n')}`,
+    'A finding needs a file, a line, a one-sentence statement of the defect, and a scenario: the concrete inputs or sequence of events and the wrong result that follows. Report nothing you have not traced in the code, and no style or wishes. In "verdict", say in a few plain sentences whether this is fit to be tried live by its owner and what stands in the way. In "not_covered", say what you did not read.',
+  ].filter(Boolean).join('\n\n'), { label: 'red-team: the whole rebuild', phase: 'Red team', model: 'opus', schema: RED_TEAM_SCHEMA })
+  if (!redTeam) log('The red-team pass did not return.')
+}
+
+return { ran: true, wave: wave.wave || null, lanes: results.filter(Boolean), dropped, red_team: redTeam }
