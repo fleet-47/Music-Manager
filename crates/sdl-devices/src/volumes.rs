@@ -4,12 +4,15 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use futures::future::Either;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use sdl_core::Device;
 use sdl_core::process::{self, ToolError};
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::watch;
 
 use crate::DevicesError;
 use crate::paths::io_err;
@@ -61,7 +64,7 @@ impl VolumeInfo {
 /// # Errors
 /// [`DevicesError::Io`] when `/Volumes` cannot be read; [`DevicesError::Diskutil`] when
 /// `diskutil` cannot be run or its answer cannot be read.
-pub async fn list() -> Result<Vec<Device>, DevicesError> {
+async fn list() -> Result<Vec<Device>, DevicesError> {
     let mut devices = list_in(Path::new("/Volumes")).await?;
     let unmounted = not_mounted().await?;
     for device in unmounted {
@@ -348,9 +351,9 @@ fn mount_error(error: ToolError) -> DevicesError {
     }
 }
 
-/// A watch on `/Volumes` (`notify`, non-recursive): says when a volume appeared or went, so the
-/// open form can list again. Dropping it stops the watch.
-pub struct DeviceWatch {
+/// A watch on a folder of volumes (`notify`, non-recursive): says when a volume appeared or went.
+/// Dropping it stops the watch.
+struct DeviceWatch {
     _watcher: RecommendedWatcher,
     changes: UnboundedReceiver<()>,
 }
@@ -363,18 +366,59 @@ impl std::fmt::Debug for DeviceWatch {
 
 impl DeviceWatch {
     /// Wait until something in the watched folder changed. `None` when the watch has ended. A
-    /// burst of changes may arrive as several wake-ups; the caller lists again each time.
-    pub async fn changed(&mut self) -> Option<()> {
+    /// burst of changes may arrive as several wake-ups.
+    async fn changed(&mut self) -> Option<()> {
         self.changes.recv().await
     }
 }
 
-/// Watch `/Volumes`.
+/// The players plugged in right now, as one watched value (F10): the receiver always holds the
+/// current list (mounted players, then plugged-in ones that are not mounted) and is told when it
+/// changes. `/Volumes` is watched (`notify`) and listed again on each change, until the last
+/// receiver is dropped. A listing that fails leaves the value as it was.
 ///
 /// # Errors
-/// [`DevicesError::Watch`] when the watch cannot be set up.
-pub fn watch() -> Result<DeviceWatch, DevicesError> {
-    watch_dir(Path::new("/Volumes"))
+/// [`DevicesError::Watch`] when the watch cannot be set up; the errors of the first listing.
+pub async fn players() -> Result<watch::Receiver<Arc<[Device]>>, DevicesError> {
+    watching(Path::new("/Volumes"), list).await
+}
+
+/// [`players`] for the folder `dir`, with `lister` as the listing.
+async fn watching<F, Fut>(
+    dir: &Path,
+    lister: F,
+) -> Result<watch::Receiver<Arc<[Device]>>, DevicesError>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Vec<Device>, DevicesError>> + Send,
+{
+    // Watching starts before the first listing, so no change falls between the two.
+    let mut changes = watch_dir(dir)?;
+    let (sender, receiver) = watch::channel(Arc::<[Device]>::from(lister().await?));
+    tokio::spawn(async move {
+        loop {
+            let ready = matches!(
+                futures::future::select(Box::pin(sender.closed()), Box::pin(changes.changed()))
+                    .await,
+                Either::Right((Some(()), _))
+            );
+            if !ready {
+                break;
+            }
+            // A burst of changes is one listing.
+            while changes.changes.try_recv().is_ok() {}
+            if let Ok(list) = lister().await {
+                sender.send_if_modified(|current| {
+                    let same = **current == *list.as_slice();
+                    if !same {
+                        *current = Arc::from(list);
+                    }
+                    !same
+                });
+            }
+        }
+    });
+    Ok(receiver)
 }
 
 /// Watch `dir` non-recursively (the real call watches `/Volumes`). Reading a folder is not a
@@ -424,6 +468,7 @@ fn folders_in(root: &Path) -> Result<Vec<String>, DevicesError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;
@@ -736,23 +781,52 @@ mod tests {
         Ok(())
     }
 
+    /// Stands in for the `diskutil` listing: every folder in `dir` is a player named after it.
+    fn players_named_by_folders(
+        dir: &Path,
+    ) -> std::future::Ready<Result<Vec<Device>, DevicesError>> {
+        std::future::ready(folders_in(dir).map(|names| {
+            names
+                .into_iter()
+                .map(|name| Device {
+                    mount_point: dir.join(&name),
+                    name,
+                    volume_uuid: None,
+                    free_bytes: 0,
+                    disk_image: false,
+                    not_mounted: None,
+                })
+                .collect()
+        }))
+    }
+
     #[tokio::test]
-    async fn the_watch_notices_a_volume_appearing_and_going() -> TestResult {
+    async fn the_players_are_one_value_that_holds_the_list_and_changes_when_a_volume_comes_or_goes()
+    -> TestResult {
         let dir = tempfile::tempdir()?;
-        let mut watch = watch_dir(dir.path())?;
-        let volume = dir.path().join("NEWVOLUME");
-        std::fs::create_dir(&volume)?;
-        let seen = tokio::time::timeout(Duration::from_secs(10), watch.changed()).await?;
-        assert_eq!(seen, Some(()));
-        // Let the first burst settle, then look for the removal.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        while tokio::time::timeout(Duration::from_millis(200), watch.changed())
-            .await
-            .is_ok()
-        {}
-        std::fs::remove_dir(&volume)?;
-        let seen = tokio::time::timeout(Duration::from_secs(10), watch.changed()).await?;
-        assert_eq!(seen, Some(()));
+        let folder = dir.path().to_path_buf();
+        let mut players = watching(dir.path(), move || players_named_by_folders(&folder)).await?;
+        let names = |players: &tokio::sync::watch::Receiver<Arc<[Device]>>| {
+            players
+                .borrow()
+                .iter()
+                .map(|device| device.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&players), Vec::<String>::new());
+        std::fs::create_dir(dir.path().join("SNOWSKY"))?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            players.wait_for(|list| !list.is_empty()),
+        )
+        .await??;
+        assert_eq!(names(&players), ["SNOWSKY"]);
+        std::fs::remove_dir(dir.path().join("SNOWSKY"))?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            players.wait_for(|list| list.is_empty()),
+        )
+        .await??;
         Ok(())
     }
 }

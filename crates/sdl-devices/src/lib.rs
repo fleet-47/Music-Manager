@@ -1,29 +1,27 @@
-//! Devices (F10): the external or removable volumes (mounted, or plugged in and not mounted, which
-//! [`mount`] mounts), plans for copying To and From a device, the copy runs, device playlists, and
-//! clean-up and eject.
+//! Destinations (F10): the players plugged in right now as one watched value ([`players`]), mounting
+//! and ejecting them, one sync to a player or a folder from plan to clean-up ([`plan`],
+//! [`DestinationSync`]), and import from a player as a source ([`import`]).
 //!
-//! Uses `sdl-library` through its public interface: the converter (`converter::convert_file`,
-//! `converter::parallelism`, `converter::output_size`), playlist writing
-//! (`playlists::write_for_destination`) and tag reading (`tags::place_from_tags`). Drives are found, mounted and ejected with macOS `diskutil`; nothing
-//! is formatted, and nothing is deleted except the macOS items named in [`clean_up_device`];
-//! [`eject`] only unmounts.
+//! Uses `sdl-library` through its public interface: the converter and playlist writing. Drives are
+//! found, mounted and ejected with macOS `diskutil`; nothing is formatted, and nothing is deleted
+//! except the macOS items a player's clean-up names; [`eject`] only unmounts.
 //!
 //! Names that start with a dot are never copied, in either direction.
 
 use std::path::PathBuf;
 
 mod eject;
+mod import;
 mod paths;
-mod plan;
-#[cfg(test)]
-mod reality;
-mod run;
+mod sync;
 mod volumes;
 
-pub use eject::{clean_up_device, eject};
-pub use plan::{DevicePlan, plan};
-pub use run::run;
-pub use volumes::{DeviceWatch, folders, list, mount, watch};
+pub use eject::eject;
+pub use import::import;
+pub use sync::{
+    DestinationSync, Finished, SendPlaylist, SendSong, SyncFile, Target, WriteOutcome, plan,
+};
+pub use volumes::{folders, mount, players};
 
 /// Errors from the devices crate. Messages are plain words fit for the error popup.
 #[derive(Debug, thiserror::Error)]
@@ -39,18 +37,6 @@ pub enum DevicesError {
     /// Watching `/Volumes` failed.
     #[error("cannot watch for devices: {0}")]
     Watch(String),
-    /// The device has no room for the next file. The files already complete stay.
-    #[error("{device} is full")]
-    Full {
-        /// Device name.
-        device: String,
-    },
-    /// The device went away during the run. The files already complete stay.
-    #[error("{device} was removed during the copy")]
-    Gone {
-        /// Device name.
-        device: String,
-    },
     /// File system failure.
     #[error("{path}: {source}")]
     Io {

@@ -24,29 +24,6 @@ const ROOT_ITEMS: [&str; 4] = [
 /// The first bytes of an `AppleDouble` file.
 const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
 
-/// Clean up the device after a Sync device run (the last step of every run, with no question):
-/// remove `.Spotlight-V100`, `.Trashes`, `.fseventsd` and `.TemporaryItems` from the device root
-/// and every `.DS_Store`; remove a `._X` file only when `X` is in `written` (a file this run
-/// wrote, or a folder it made: [`crate::DevicePlan::written`]) and the file starts with the
-/// `AppleDouble` signature (bytes `00 05 16 07`). Removes nothing else. Nothing is touched when
-/// the place is gone or another volume is mounted there now (F10 "Same drive"); a plain folder
-/// that is not a volume holds nothing a drive owns and is cleaned like any other.
-///
-/// # Errors
-/// [`DevicesError::Io`] when the device cannot be read or an item cannot be removed;
-/// [`DevicesError::Diskutil`] when `diskutil` cannot be asked what is mounted there.
-pub async fn clean_up_device(device: &Device, written: &[PathBuf]) -> Result<(), DevicesError> {
-    let (root, written) = (device.mount_point.clone(), written.to_vec());
-    if !root.is_dir() || presence(device).await? == Presence::Other {
-        return Ok(());
-    }
-    tokio::task::spawn_blocking(move || clean_up(&root, &written))
-        .await
-        .map_err(|error| {
-            DevicesError::Library(sdl_library::LibraryError::Task(error.to_string()))
-        })?
-}
-
 /// Eject: `diskutil unmount <mount point>` (`sdl_core::process::run`) and nothing else. When the
 /// device is no longer what is mounted there (ejected in Finder, or another drive has taken its
 /// place), nothing is unmounted and the eject counts as done: the drive is already out (F10
@@ -225,29 +202,6 @@ mod tests {
             disk_image: false,
             not_mounted: None,
         }
-    }
-
-    #[tokio::test]
-    async fn clean_up_device_cleans_a_mounted_device_and_leaves_the_songs() -> TestResult {
-        let dev = tempfile::tempdir()?;
-        let root = dev.path();
-        put(&root.join(".Trashes/501/x"), b"x")?;
-        put(&root.join("Music/.DS_Store"), b"x")?;
-        put(&root.join("Music/A/song.opus"), b"audio")?;
-        clean_up_device(&device_at(root), &[]).await?;
-        assert!(!root.join(".Trashes").exists());
-        assert!(!root.join("Music/.DS_Store").exists());
-        assert!(root.join("Music/A/song.opus").exists());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn clean_up_device_skips_a_device_that_is_no_longer_mounted() -> TestResult {
-        let dev = tempfile::tempdir()?;
-        let gone = dev.path().join("unplugged");
-        clean_up_device(&device_at(&gone), &[]).await?;
-        assert!(!gone.exists(), "nothing was made or touched");
-        Ok(())
     }
 
     #[tokio::test]
