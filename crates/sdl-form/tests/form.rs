@@ -1,48 +1,21 @@
-//! The form through its interface only: keys, pastes and mouse events in; values, reactions and
-//! the drawn buffer out. Every mouse action has its keyboard twin in the same test.
+//! The form kit through its two calls only: a description and an input go into `render` and out
+//! come a drawn buffer and the places it drew; an input, a description and an action go into
+//! `update` and out come a reaction and the changed input.
 
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use ratatui::layout::Rect;
+use ratatui::{Terminal, backend::TestBackend};
 use sdl_form::{
-    Choice, Field, Focus, Form, FormStyle, HitMap, LIST_ROWS, Reaction, Target, Value, render, size,
+    Action, Choice, Description, Field, Focus, FormStyle, HitMap, Input, Reaction, Target, render,
+    update,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn press(code: KeyCode) -> KeyEvent {
-    KeyEvent {
-        code,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }
-}
-
-fn type_text(form: &mut Form, text: &str) {
-    for c in text.chars() {
-        let _ = form.key(press(KeyCode::Char(c)));
-    }
-}
-
-fn mouse(kind: MouseEventKind, at: Rect) -> MouseEvent {
-    MouseEvent {
-        kind,
-        column: at.x,
-        row: at.y,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn choices(n: usize) -> Vec<Choice> {
-    (0..n)
-        .map(|i| Choice::new(format!("{i}"), format!("Item {i}")))
-        .collect()
-}
-
-/// A drawn form: its text, line by line, and the hit map of what was drawn.
+/// A drawn form: its text, line by line.
 struct Drawn {
     lines: Vec<String>,
     hits: HitMap<Target>,
@@ -57,29 +30,263 @@ impl Drawn {
         self.text().contains(needle)
     }
 
+    /// The row (counted from the top) of the first line holding `needle`.
     fn area(&self, target: &Target) -> Result<Rect, String> {
         self.hits
             .area_of(target)
             .ok_or_else(|| format!("{target:?} was not drawn"))
     }
 
-    fn click(&self, form: &mut Form, target: &Target) -> Result<Reaction, String> {
+    /// A left click or a wheel turn on the first rectangle drawn for `target`.
+    fn mouse(
+        &self,
+        description: &Description,
+        input: &mut Input,
+        target: &Target,
+        kind: MouseEventKind,
+    ) -> Result<Reaction, String> {
         let at = self.area(target)?;
-        Ok(form.mouse(
-            mouse(MouseEventKind::Down(MouseButton::Left), at),
-            &self.hits,
-        ))
+        let event = MouseEvent {
+            kind,
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        Ok(update(description, input, Action::Mouse(event, &self.hits)))
     }
 
-    fn wheel(&self, form: &mut Form, target: &Target, down: bool) -> Result<Reaction, String> {
-        let at = self.area(target)?;
-        let kind = if down {
-            MouseEventKind::ScrollDown
-        } else {
-            MouseEventKind::ScrollUp
-        };
-        Ok(form.mouse(mouse(kind, at), &self.hits))
+    fn click(
+        &self,
+        description: &Description,
+        input: &mut Input,
+        target: &Target,
+    ) -> Result<Reaction, String> {
+        self.mouse(
+            description,
+            input,
+            target,
+            MouseEventKind::Down(MouseButton::Left),
+        )
     }
+
+    fn row_of(&self, needle: &str) -> Option<usize> {
+        self.lines.iter().position(|line| line.contains(needle))
+    }
+}
+
+fn draw(
+    description: &Description,
+    input: &Input,
+    width: u16,
+    height: u16,
+) -> Result<Drawn, Box<dyn std::error::Error>> {
+    let mut hits = HitMap::new();
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+    terminal.draw(|frame| {
+        let area = frame.area();
+        hits = render(
+            description,
+            input,
+            area,
+            frame.buffer_mut(),
+            &FormStyle::default(),
+        );
+    })?;
+    let buffer = terminal.backend().buffer().clone();
+    let cells: Vec<&str> = buffer
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    let lines = cells
+        .chunks(usize::from(width.max(1)))
+        .map(|row| row.concat().trim_end().to_owned())
+        .collect();
+    Ok(Drawn { lines, hits })
+}
+
+#[test]
+fn render_draws_title_fields_notes_summary_what_is_missing_busy_line_and_buttons() -> TestResult {
+    let description = Description::new("Add a link")
+        .notes(vec![
+            "Paste one link or several, separated by spaces or line breaks.".to_owned(),
+        ])
+        .field(Field::text("link", "Link"))
+        .summary("3 new of 10")
+        .missing(vec!["Paste a link".to_owned()]);
+    let mut input = Input::new();
+    input.set_text("link", "https://music.example/a");
+
+    let drawn = draw(&description, &input, 40, 14)?;
+
+    assert_eq!(drawn.row_of("Add a link"), Some(0));
+    // The note is longer than 40 columns: it wraps over two rows and no word is cut.
+    let first = drawn.row_of("Paste one link");
+    let last = drawn.row_of("line breaks.");
+    assert!(
+        first.is_some() && last.is_some() && first < last,
+        "{}",
+        drawn.text()
+    );
+    assert!(drawn.shows("spaces or line breaks."), "{}", drawn.text());
+    assert!(drawn.shows("Link"));
+    assert!(drawn.shows("https://music.example/a"));
+    assert!(drawn.shows("3 new of 10"));
+    assert!(drawn.shows("· Paste a link"));
+    // The buttons keep the last row.
+    assert_eq!(drawn.row_of("[ Continue ]  [ Cancel ]"), Some(13));
+
+    let busy = description.busy("Listing your playlists");
+    let drawn = draw(&busy, &input, 40, 14)?;
+    let line = drawn
+        .lines
+        .iter()
+        .find(|line| line.contains("Listing your playlists"))
+        .ok_or("no busy line")?;
+    // A braille spinner frame leads the busy line, and the summary gives way to it.
+    assert!(
+        line.chars()
+            .next()
+            .is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
+    );
+    assert!(!drawn.shows("3 new of 10"));
+    Ok(())
+}
+
+fn press(code: KeyCode) -> Action<'static> {
+    Action::Key(KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    })
+}
+
+#[test]
+fn tab_walks_fields_then_buttons_enter_continues_only_when_allowed_and_escape_clears_then_cancels()
+-> TestResult {
+    let description = Description::new("Two fields")
+        .field(Field::text("a", "A"))
+        .field(Field::text("b", "B"))
+        .field(Field::ticks("t", "Things").options(vec![]));
+    let mut input = Input::new();
+    assert_eq!(input.focus(&description), Focus::Field("a"));
+
+    let mut walked = Vec::new();
+    for _ in 0..5 {
+        assert_eq!(
+            update(&description, &mut input, press(KeyCode::Tab)),
+            Reaction::Handled
+        );
+        walked.push(input.focus(&description));
+    }
+    assert_eq!(
+        walked,
+        vec![
+            Focus::Field("b"),
+            Focus::Field("t"),
+            Focus::Primary,
+            Focus::Cancel,
+            Focus::Field("a"),
+        ]
+    );
+    let _ = update(&description, &mut input, press(KeyCode::BackTab));
+    assert_eq!(input.focus(&description), Focus::Cancel);
+    // The stop the keyboard is on is the one drawn marked.
+    input.set_focus(Focus::Field("b"));
+    let drawn = draw(&description, &input, 40, 20)?;
+    assert!(
+        drawn.shows("› B") && !drawn.shows("› A"),
+        "{}",
+        drawn.text()
+    );
+
+    // Down and Up move between single-row fields.
+    input.set_focus(Focus::Field("a"));
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    assert_eq!(input.focus(&description), Focus::Field("b"));
+    let _ = update(&description, &mut input, press(KeyCode::Up));
+    assert_eq!(input.focus(&description), Focus::Field("a"));
+
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Enter)),
+        Reaction::Continue
+    );
+    let blocked = description.clone().may_continue(false);
+    assert_eq!(
+        update(&blocked, &mut input, press(KeyCode::Enter)),
+        Reaction::Handled
+    );
+
+    input.set_focus(Focus::Field("t"));
+    input.set_filter("t", "ab");
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Esc)),
+        Reaction::Handled
+    );
+    assert_eq!(input.filter("t"), "");
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Esc)),
+        Reaction::Cancel
+    );
+    Ok(())
+}
+
+#[test]
+fn a_text_field_takes_typing_and_a_paste_and_shows_the_descriptions_message_under_it() -> TestResult
+{
+    let plain = Description::new("Add a link").field(Field::text("link", "Link"));
+    let mut input = Input::new();
+    for c in "ab".chars() {
+        assert_eq!(
+            update(&plain, &mut input, press(KeyCode::Char(c))),
+            Reaction::Changed("link")
+        );
+    }
+    assert_eq!(input.text("link"), "ab");
+    assert_eq!(
+        update(&plain, &mut input, press(KeyCode::Backspace)),
+        Reaction::Changed("link")
+    );
+    assert_eq!(input.text("link"), "a");
+    // A paste joins its lines with one space and drops those at either end.
+    assert_eq!(
+        update(
+            &plain,
+            &mut input,
+            Action::Paste(
+                "
+one
+two	three
+"
+            )
+        ),
+        Reaction::Changed("link")
+    );
+    assert_eq!(input.text("link"), "aone two three");
+
+    // A value longer than the row shows its end, so what is typed is seen.
+    input.set_text("link", "https://music.example/a/very/long/path/to/the-end");
+    let drawn = draw(&plain, &input, 30, 8)?;
+    assert!(drawn.shows("to/the-end"), "{}", drawn.text());
+    // The field with the focus is marked.
+    assert!(drawn.shows("› Link"), "{}", drawn.text());
+
+    let wrong = Description::new("Add a link")
+        .field(Field::text("link", "Link").message("That is not a link, so it cannot be added."));
+    let drawn = draw(&wrong, &input, 30, 10)?;
+    let value = drawn.row_of("Link").ok_or("no label")?;
+    let message = drawn.row_of("That is not a link").ok_or("no message")?;
+    assert_eq!(message, value + 2);
+    // The message wraps and is never cut.
+    assert!(drawn.shows("cannot be added."), "{}", drawn.text());
+    Ok(())
+}
+
+fn items(n: usize) -> Vec<Choice> {
+    (0..n)
+        .map(|i| Choice::new(format!("{i}"), format!("Item {i}")))
+        .collect()
 }
 
 /// Whether row `Item {i}` is drawn (not `Item {i}0`: a scrollbar may follow the label).
@@ -95,520 +302,391 @@ fn shows_item(drawn: &Drawn, i: usize) -> bool {
     })
 }
 
-/// Draw the form in a popup of its own size, as the screen does.
-fn draw(form: &Form) -> Result<Drawn, Box<dyn std::error::Error>> {
-    let wanted = size(form, 100);
-    let mut hits = HitMap::new();
-    let mut terminal = Terminal::new(TestBackend::new(wanted.width, wanted.height))?;
-    terminal.draw(|frame| {
-        let area = frame.area();
-        hits = render(form, area, frame.buffer_mut(), &FormStyle::default());
-    })?;
-    let buffer = terminal.backend().buffer().clone();
-    let width = usize::from(buffer.area.width);
-    let cells: Vec<&str> = buffer
-        .content()
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect();
-    let lines = cells
-        .chunks(width.max(1))
-        .map(|row| row.concat().trim_end().to_owned())
-        .collect();
-    Ok(Drawn { lines, hits })
-}
-
-fn http_only(value: &str) -> Result<(), String> {
-    if value.starts_with("http") {
-        Ok(())
-    } else {
-        Err("That is not a web link".to_owned())
-    }
-}
-
 #[test]
-fn a_text_field_shows_its_message_until_the_value_is_acceptable() -> TestResult {
-    let mut form = Form::new("Download link").field(
-        Field::text("link", "Link")
-            .placeholder("Paste a link")
-            .validate(http_only)
-            .needs("Paste a link"),
+fn a_tick_list_ranks_by_its_filter_ticks_with_space_counts_and_scrolls_inside_six_rows()
+-> TestResult {
+    let description = Description::new("Lists")
+        .field(Field::ticks("lists", "Playlists").options(items(10)))
+        .field(
+            Field::list("held", "Held")
+                .options(vec![Choice::new("0", "Song A"), Choice::new("1", "Song B")]),
+        );
+    let mut input = Input::new();
+
+    // Six of the ten rows are drawn, with the count line under them.
+    let drawn = draw(&description, &input, 40, 30)?;
+    assert!(
+        shows_item(&drawn, 5) && !shows_item(&drawn, 6),
+        "{}",
+        drawn.text()
     );
-    assert!(draw(&form)?.shows("Paste a link"));
-    type_text(&mut form, "abc");
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("That is not a web link"));
-    assert!(!form.can_submit());
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Handled);
-    for _ in 0..3 {
-        let _ = form.key(press(KeyCode::Backspace));
-    }
-    assert_eq!(form.paste("https://a.b/c\r\n"), Reaction::Changed("link"));
-    assert!(!draw(&form)?.shows("That is not a web link"));
-    assert!(form.can_submit());
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Submit);
-    Ok(())
-}
+    assert!(drawn.shows("0 of 10 ticked"));
+    assert!(drawn.shows("type to filter"));
 
-#[test]
-fn clicking_a_field_focuses_it() -> TestResult {
-    let mut form = Form::new("F")
-        .field(Field::text("a", "A"))
-        .field(Field::text("b", "B"));
-    assert_eq!(form.focus(), &Focus::Field("a"));
-    draw(&form)?.click(&mut form, &Target::Field("b"))?;
-    assert_eq!(form.focus(), &Focus::Field("b"));
-    // Keyboard twin.
-    let _ = form.key(press(KeyCode::BackTab));
-    assert_eq!(form.focus(), &Focus::Field("a"));
-    Ok(())
-}
-
-#[test]
-fn a_dropdown_shows_its_value_opens_to_every_option_and_picks() -> TestResult {
-    let build = || {
-        Form::new("Convert").field(
-            Field::dropdown("fmt", "Format")
-                .options(choices(4))
-                .when_empty("Nothing to pick"),
-        )
-    };
-    let mut form = build();
-    let closed = draw(&form)?;
-    assert!(!closed.shows("Item 3"));
-
-    // Mouse: a click opens it, a click on a row picks.
-    closed.click(&mut form, &Target::Field("fmt"))?;
-    let open = draw(&form)?;
-    for i in 0..4 {
-        assert!(open.shows(&format!("Item {i}")), "Item {i} missing");
-    }
-    let picked = open.click(
-        &mut form,
-        &Target::Row {
-            field: "fmt",
-            index: 2,
-        },
-    )?;
-    assert_eq!(picked, Reaction::Changed("fmt"));
-    assert_eq!(form.value("fmt"), Some(Value::Choice(Some("2".into()))));
-    let after = draw(&form)?;
-    assert!(after.shows("Item 2") && !after.shows("Item 3"));
-
-    // Keyboard twin: Enter opens, Down moves, Enter picks; Esc closes without picking.
-    let mut form = build();
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Handled);
-    assert!(draw(&form)?.shows("Item 3"));
-    let _ = form.key(press(KeyCode::Down));
-    let _ = form.key(press(KeyCode::Down));
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Changed("fmt"));
-    assert_eq!(form.value("fmt"), Some(Value::Choice(Some("2".into()))));
-    let _ = form.key(press(KeyCode::Char(' ')));
-    assert_eq!(form.key(press(KeyCode::Esc)), Reaction::Handled);
-    assert_eq!(form.value("fmt"), Some(Value::Choice(Some("2".into()))));
-    Ok(())
-}
-
-#[test]
-fn an_empty_dropdown_or_radio_says_why() -> TestResult {
-    let form = Form::new("F").field(
-        Field::radio("device", "Device")
-            .when_empty("No device found. Plug one in.")
-            .needs("Choose a device"),
-    );
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("No device found. Plug one in."));
-    // Nothing can be chosen yet, so the missing line points at the field rather than asking.
-    assert_eq!(form.missing(), vec!["No device to choose yet".to_owned()]);
-    assert!(drawn.shows("No device to choose yet"));
-    Ok(())
-}
-
-#[test]
-fn a_radio_group_shows_every_option_and_chooses_by_click_or_arrow() -> TestResult {
-    let mut form = Form::new("F").field(Field::radio("dir", "Direction").options(choices(3)));
-    let drawn = draw(&form)?;
-    for i in 0..3 {
-        assert!(drawn.shows(&format!("Item {i}")));
-    }
-    drawn.click(
-        &mut form,
-        &Target::Row {
-            field: "dir",
-            index: 1,
-        },
-    )?;
-    assert_eq!(form.value("dir"), Some(Value::Choice(Some("1".into()))));
-    let _ = form.key(press(KeyCode::Down));
-    assert_eq!(form.value("dir"), Some(Value::Choice(Some("2".into()))));
-    Ok(())
-}
-
-#[test]
-fn a_tick_list_counts_ticks_has_a_fixed_height_and_scrolls() -> TestResult {
-    let short = Form::new("F").field(Field::ticks("lists", "Lists").options(choices(10)));
-    let long = Form::new("F").field(Field::ticks("lists", "Lists").options(choices(34)));
-    assert_eq!(size(&short, 100).height, size(&long, 100).height);
-
-    let mut form = long;
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("0 of 34 ticked"));
-    let shown = (0..34).filter(|i| shows_item(&drawn, *i)).count();
-    assert_eq!(shown, usize::from(LIST_ROWS), "{}", drawn.text());
-
-    // Mouse: a click ticks, the wheel scrolls the list under it.
-    let ticked = drawn.click(
-        &mut form,
-        &Target::Row {
-            field: "lists",
-            index: 1,
-        },
-    )?;
-    assert_eq!(ticked, Reaction::Changed("lists"));
-    assert!(draw(&form)?.shows("1 of 34 ticked"));
-    let mut seen_last = false;
-    for top in 0..40 {
-        let drawn = draw(&form)?;
-        seen_last = shows_item(&drawn, 33);
-        if seen_last {
-            break;
-        }
-        drawn.wheel(
-            &mut form,
-            &Target::Row {
-                field: "lists",
-                index: top,
-            },
-            true,
-        )?;
-    }
-    assert!(seen_last, "the wheel never reached the last item");
-
-    // Keyboard twin: Down walks the list (scrolling it), Space ticks.
-    let mut form = Form::new("F").field(Field::ticks("lists", "Lists").options(choices(34)));
-    for _ in 0..33 {
-        let _ = form.key(press(KeyCode::Down));
-    }
-    assert!(shows_item(&draw(&form)?, 33));
+    // Typing filters; Space ticks the best match.
     assert_eq!(
-        form.key(press(KeyCode::Char(' '))),
+        update(&description, &mut input, press(KeyCode::Char('7'))),
+        Reaction::Handled
+    );
+    assert_eq!(input.filter("lists"), "7");
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Char(' '))),
         Reaction::Changed("lists")
     );
-    assert_eq!(form.value("lists"), Some(Value::Ticked(vec!["33".into()])));
-    Ok(())
-}
+    assert_eq!(input.ticked("lists"), vec!["7"]);
+    let drawn = draw(&description, &input, 40, 30)?;
+    assert!(drawn.shows("1 of 10 ticked"), "{}", drawn.text());
+    assert!(drawn.shows("[x] Item 7"), "{}", drawn.text());
+    assert!(!shows_item(&drawn, 5));
 
-#[test]
-fn the_filter_ranks_matches_and_escape_clears_it_before_cancelling() -> TestResult {
-    let options = vec![
-        Choice::new("a", "Road trip"),
-        Choice::new("b", "Liked Songs"),
-        Choice::new("c", "Sleep"),
-        Choice::new("d", "Likeable"),
-    ];
-    let mut form = Form::new("F").field(Field::ticks("lists", "Lists").options(options));
-    type_text(&mut form, "liked");
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("Liked Songs") && !drawn.shows("Sleep") && !drawn.shows("Road trip"));
-    let first = drawn
-        .lines
-        .iter()
-        .position(|l| l.contains("Liked Songs"))
-        .ok_or("no match row")?;
-    let other = drawn.lines.iter().position(|l| l.contains("Likeable"));
-    assert!(other.is_none_or(|other| first < other), "best match first");
-    // Ticking works on the filtered row and the count follows.
-    let _ = form.key(press(KeyCode::Char(' ')));
-    assert_eq!(form.value("lists"), Some(Value::Ticked(vec!["b".into()])));
-    // Esc clears the filter, the next Esc cancels.
-    assert_eq!(form.key(press(KeyCode::Esc)), Reaction::Handled);
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("Sleep") && drawn.shows("1 of 4 ticked"));
-    assert_eq!(form.key(press(KeyCode::Esc)), Reaction::Cancel);
-    // The filter box takes a paste too.
-    assert_eq!(form.paste("sleep"), Reaction::Handled);
-    assert!(!draw(&form)?.shows("Road trip"));
-    Ok(())
-}
-
-#[test]
-fn a_toggle_switches_by_click_or_space() -> TestResult {
-    let mut form = Form::new("F").field(Field::toggle("cover", "Keep cover art"));
-    assert_eq!(form.value("cover"), Some(Value::Flag(false)));
-    let reaction = draw(&form)?.click(&mut form, &Target::Field("cover"))?;
-    assert_eq!(reaction, Reaction::Changed("cover"));
-    assert_eq!(form.value("cover"), Some(Value::Flag(true)));
-    assert_eq!(
-        form.key(press(KeyCode::Char(' '))),
-        Reaction::Changed("cover")
+    // Unticking with Space again; Down walks past the sixth row and the list scrolls.
+    let _ = update(&description, &mut input, press(KeyCode::Esc));
+    assert_eq!(input.filter("lists"), "");
+    for _ in 0..6 {
+        assert_eq!(
+            update(&description, &mut input, press(KeyCode::Down)),
+            Reaction::Handled
+        );
+    }
+    let drawn = draw(&description, &input, 40, 30)?;
+    assert!(
+        shows_item(&drawn, 6) && !shows_item(&drawn, 0),
+        "{}",
+        drawn.text()
     );
-    assert_eq!(form.value("cover"), Some(Value::Flag(false)));
+    assert!(drawn.shows("1 of 10 ticked"));
+
+    // A plain list activates the row under the highlight instead of ticking it.
+    input.set_focus(Focus::Field("held"));
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Enter)),
+        Reaction::Activated {
+            field: "held",
+            id: "1".to_owned()
+        }
+    );
     Ok(())
 }
 
 #[test]
-fn a_folder_field_browses_by_click_or_key_and_shows_folders_only() -> TestResult {
+fn a_dropdown_opens_then_chooses_a_radio_group_shows_every_option_and_a_toggle_flips() -> TestResult
+{
+    let description = Description::new("Choices")
+        .field(Field::dropdown("device", "Device").options(vec![
+            Choice::new("a", "Alpha"),
+            Choice::new("b", "Beta"),
+            Choice::new("c", "Gamma"),
+        ]))
+        .field(
+            Field::radio("format", "Format")
+                .options(vec![Choice::new("mp3", "MP3"), Choice::new("m4a", "M4A")]),
+        )
+        .field(Field::toggle("keep", "Keep covers"));
+    let mut input = Input::new();
+
+    // Closed, the dropdown shows only its value; the radio group shows every option.
+    let drawn = draw(&description, &input, 40, 20)?;
+    assert!(drawn.shows("Device  choose… ▾"), "{}", drawn.text());
+    assert!(!drawn.shows("Gamma"));
+    assert!(
+        drawn.shows("( ) MP3") && drawn.shows("( ) M4A"),
+        "{}",
+        drawn.text()
+    );
+    assert!(drawn.shows("Keep covers  [off]"));
+
+    // Enter opens it, Down moves, Enter chooses and closes.
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Enter)),
+        Reaction::Handled
+    );
+    let drawn = draw(&description, &input, 40, 20)?;
+    assert!(
+        drawn.shows("Alpha") && drawn.shows("Gamma"),
+        "{}",
+        drawn.text()
+    );
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Enter)),
+        Reaction::Changed("device")
+    );
+    assert_eq!(input.chosen("device"), Some("b"));
+    let drawn = draw(&description, &input, 40, 20)?;
+    assert!(
+        drawn.shows("Device  Beta ▾") && !drawn.shows("Gamma"),
+        "{}",
+        drawn.text()
+    );
+
+    // Space opens it too, and Esc closes it without leaving the form.
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Char(' '))),
+        Reaction::Handled
+    );
+    assert!(draw(&description, &input, 40, 20)?.shows("Gamma"));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Esc)),
+        Reaction::Handled
+    );
+    assert!(!draw(&description, &input, 40, 20)?.shows("Gamma"));
+
+    // In the radio group the first arrow chooses the first option, the next moves on.
+    input.set_focus(Focus::Field("format"));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Down)),
+        Reaction::Changed("format")
+    );
+    assert_eq!(input.chosen("format"), Some("mp3"));
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    assert_eq!(input.chosen("format"), Some("m4a"));
+    assert!(draw(&description, &input, 40, 20)?.shows("(•) M4A"));
+
+    // Space flips the toggle.
+    input.set_focus(Focus::Field("keep"));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Char(' '))),
+        Reaction::Changed("keep")
+    );
+    assert!(input.flag("keep"));
+    assert!(draw(&description, &input, 40, 20)?.shows("Keep covers  [on]"));
+    Ok(())
+}
+
+#[test]
+fn a_folder_field_browses_folders_only_and_takes_the_folder_chosen() -> TestResult {
     let dir = std::env::temp_dir().join(format!("sdl-form-browse-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("albums"))?;
     std::fs::write(dir.join("notes.txt"), "x")?;
-    let build = || {
-        let mut form = Form::new("Convert").field(Field::folder("dest", "Destination"));
-        form.set("dest", Value::Text(dir.display().to_string()));
-        form
-    };
+    let description = Description::new("Convert").field(Field::folder("dest", "Destination"));
+    let mut input = Input::new();
+    input.set_text("dest", &dir.display().to_string());
 
-    let mut form = build();
-    let drawn = draw(&form)?;
-    drawn.click(&mut form, &Target::Browse("dest"))?;
-    assert!(form.explorer().is_some());
-    let open = draw(&form)?;
-    assert!(open.shows("albums") && !open.shows("notes.txt"));
-    // Back closes it without a change.
+    // The field shows its text and a Browse action; Tab reaches it, Enter opens the browser.
+    assert!(draw(&description, &input, 60, 12)?.shows("Browse…"));
+    let _ = update(&description, &mut input, press(KeyCode::Tab));
+    assert_eq!(input.focus(&description), Focus::Browse("dest"));
     assert_eq!(
-        open.click(&mut form, &Target::BrowserBack)?,
+        update(&description, &mut input, press(KeyCode::Enter)),
         Reaction::Handled
     );
-    assert!(form.explorer().is_none());
-    assert_eq!(
-        form.value("dest"),
-        Some(Value::Text(dir.display().to_string()))
+    let open = draw(&description, &input, 60, 14)?;
+    assert!(
+        open.shows("albums") && !open.shows("notes.txt"),
+        "{}",
+        open.text()
     );
+    assert!(open.shows("[ Choose this folder ]") && open.shows("[ Back ]"));
 
-    // Clicking a folder twice goes into it; Choose takes the folder shown.
-    let drawn = draw(&form)?;
-    drawn.click(&mut form, &Target::Browse("dest"))?;
-    let open = draw(&form)?;
-    let row = (0..8)
-        .map(Target::BrowserRow)
-        .find(|t| {
-            open.hits
-                .area_of(t)
-                .and_then(|a| open.lines.get(usize::from(a.y)))
-                .is_some_and(|l| l.contains("albums"))
-        })
-        .ok_or("albums row not drawn")?;
-    open.click(&mut form, &row)?;
-    draw(&form)?.click(&mut form, &row)?;
-    let chosen = draw(&form)?.click(&mut form, &Target::BrowserChoose)?;
-    assert_eq!(chosen, Reaction::Changed("dest"));
+    // Esc closes it without a change.
     assert_eq!(
-        form.value("dest"),
-        Some(Value::Text(dir.join("albums").display().to_string()))
+        update(&description, &mut input, press(KeyCode::Esc)),
+        Reaction::Handled
     );
+    assert_eq!(input.text("dest"), dir.display().to_string());
+    assert!(!draw(&description, &input, 60, 14)?.shows("[ Back ]"));
 
-    // Keyboard twin: Tab to Browse, Enter opens, Esc closes.
-    let mut form = build();
-    let _ = form.key(press(KeyCode::Tab));
-    assert_eq!(form.focus(), &Focus::Browse("dest"));
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Handled);
-    assert!(form.explorer().is_some());
-    assert_eq!(form.key(press(KeyCode::Esc)), Reaction::Handled);
-    assert!(form.explorer().is_none());
+    // Down to a folder, Right goes into it, Enter takes the folder shown.
+    let _ = update(&description, &mut input, press(KeyCode::Enter));
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    let _ = update(&description, &mut input, press(KeyCode::Right));
+    assert_eq!(
+        update(&description, &mut input, press(KeyCode::Enter)),
+        Reaction::Changed("dest")
+    );
+    assert_eq!(input.text("dest"), dir.join("albums").display().to_string());
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 
 #[test]
-fn buttons_press_by_click_or_tab_and_enter() -> TestResult {
-    let mut form = Form::new("F").field(Field::text("a", "A").needs("Fill A"));
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("Continue") && drawn.shows("Cancel") && drawn.shows("Fill A"));
-    // Continue does nothing while something is missing; Cancel always works.
-    assert_eq!(drawn.click(&mut form, &Target::Primary)?, Reaction::Handled);
-    assert_eq!(drawn.click(&mut form, &Target::Cancel)?, Reaction::Cancel);
-    form.set_focus(Focus::Field("a"));
-    type_text(&mut form, "x");
-    let drawn = draw(&form)?;
-    assert!(!drawn.shows("Fill A"));
-    assert_eq!(drawn.click(&mut form, &Target::Primary)?, Reaction::Submit);
-    // Keyboard twin.
-    form.set_focus(Focus::Field("a"));
-    let _ = form.key(press(KeyCode::Tab));
-    assert_eq!(form.focus(), &Focus::Primary);
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Submit);
-    let _ = form.key(press(KeyCode::Tab));
-    assert_eq!(form.focus(), &Focus::Cancel);
-    assert_eq!(form.key(press(KeyCode::Enter)), Reaction::Cancel);
-    Ok(())
-}
-
-#[test]
-fn the_primary_label_changes_to_start() -> TestResult {
-    let mut form = Form::new("F");
-    form.set_primary("Start");
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("Start") && !drawn.shows("Continue"));
-    Ok(())
-}
-
-#[test]
-fn tab_and_shift_tab_skip_hidden_fields() {
-    let mut form = Form::new("F")
-        .field(Field::toggle("a", "A"))
-        .field(Field::toggle("b", "B").hidden())
-        .field(Field::toggle("c", "C"));
-    let _ = form.key(press(KeyCode::Tab));
-    assert_eq!(form.focus(), &Focus::Field("c"));
-    let _ = form.key(press(KeyCode::BackTab));
-    assert_eq!(form.focus(), &Focus::Field("a"));
-    form.set_visible("b", true);
-    let _ = form.key(press(KeyCode::Tab));
-    assert_eq!(form.focus(), &Focus::Field("b"));
-    form.set_visible("b", false);
-    assert_eq!(form.focus(), &Focus::Field("c"));
-}
-
-#[test]
-fn options_replaced_while_open_keep_focus_openness_and_ticks() -> TestResult {
-    let mut form = Form::new("F")
-        .field(Field::ticks("lists", "Lists").options(choices(5)))
-        .field(Field::dropdown("dev", "Device").options(choices(3)));
-    let _ = form.key(press(KeyCode::Char(' ')));
-    let _ = form.key(press(KeyCode::Down));
-    let _ = form.key(press(KeyCode::Char(' ')));
-    assert_eq!(
-        form.value("lists"),
-        Some(Value::Ticked(vec!["0".into(), "1".into()]))
-    );
-    // A list arrives with more entries while the user is on it.
-    form.set_options("lists", choices(8));
-    assert_eq!(form.focus(), &Focus::Field("lists"));
-    assert_eq!(
-        form.value("lists"),
-        Some(Value::Ticked(vec!["0".into(), "1".into()]))
-    );
-    assert!(draw(&form)?.shows("2 of 8 ticked"));
-
-    // A dropdown open with a choice made: new options keep it open, focused and chosen.
-    form.set_focus(Focus::Field("dev"));
-    let _ = form.key(press(KeyCode::Enter));
-    let _ = form.key(press(KeyCode::Down));
-    let _ = form.key(press(KeyCode::Enter));
-    assert_eq!(form.value("dev"), Some(Value::Choice(Some("1".into()))));
-    let _ = form.key(press(KeyCode::Enter));
-    form.set_options("dev", choices(5));
-    assert_eq!(form.focus(), &Focus::Field("dev"));
-    let open = draw(&form)?;
-    assert!(open.shows("Item 4"), "still open, with the new options");
-    assert_eq!(form.value("dev"), Some(Value::Choice(Some("1".into()))));
-    // When the chosen option goes away, nothing stale stays chosen.
-    form.set_options("dev", vec![Choice::new("9", "Item 9")]);
-    assert_eq!(form.value("dev"), Some(Value::Choice(None)));
-    Ok(())
-}
-
-#[test]
-fn the_summary_and_what_is_missing_are_drawn_and_a_block_stops_continue() -> TestResult {
-    let mut form = Form::new("Convert")
-        .field(Field::text("a", "A").needs("Fill A"))
-        .field(Field::ticks("t", "What").needs("Tick at least one"));
-    form.set_summary(Some("120 files to convert".into()));
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("120 files to convert"));
-    assert!(drawn.shows("Fill A") && drawn.shows("Tick at least one"));
-    assert_eq!(form.missing().len(), 2);
-
-    type_text(&mut form, "x");
-    form.set_blocked(Some("Not enough room on the device".into()));
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("Not enough room on the device"));
-    assert!(!form.can_submit());
-    form.set_busy(Some("Listing songs".into()));
-    assert!(draw(&form)?.shows("Listing songs"));
-    Ok(())
-}
-
-#[test]
-fn a_form_wider_than_the_room_still_draws_and_records_its_buttons() -> TestResult {
-    let form = Form::new("F").field(Field::text("a", "A"));
-    let area = Rect::new(0, 0, 30, 12);
-    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))?;
-    let mut hits = HitMap::new();
-    terminal.draw(|frame| {
-        hits = render(
-            &form,
-            frame.area(),
-            frame.buffer_mut(),
-            &FormStyle::default(),
-        );
-    })?;
-    assert!(hits.area_of(&Target::Primary).is_some());
-    assert!(hits.area_of(&Target::Cancel).is_some());
-    Ok(())
-}
-
-#[test]
-fn an_open_dropdown_scrolls_under_the_wheel_and_closes_when_clicking_elsewhere() -> TestResult {
-    let build = || {
-        Form::new("F")
-            .field(Field::dropdown("fmt", "Format").options(choices(12)))
-            .field(Field::toggle("cover", "Cover"))
+fn options_that_change_between_renders_keep_choices_and_ticks_still_offered_and_drop_the_rest()
+-> TestResult {
+    let letters = |ids: &[&str]| -> Vec<Choice> {
+        ids.iter()
+            .map(|id| Choice::new(*id, format!("Option {id}")))
+            .collect()
     };
-    // Mouse: open, wheel down past the visible rows, the last one comes into view.
-    let mut form = build();
-    draw(&form)?.click(&mut form, &Target::Field("fmt"))?;
-    let open = draw(&form)?;
-    assert!(!shows_item(&open, 11));
-    for _ in 0..11 {
-        let now = draw(&form)?;
-        let row = now
-            .hits
-            .area_of(&Target::Row {
-                field: "fmt",
-                index: 0,
-            })
-            .or_else(|| now.hits.area_of(&Target::Field("fmt")))
-            .ok_or("dropdown not drawn")?;
-        let _ = form.mouse(mouse(MouseEventKind::ScrollDown, row), &now.hits);
-    }
-    let scrolled = draw(&form)?;
-    assert!(shows_item(&scrolled, 11));
-    assert_eq!(form.focus(), &Focus::Field("fmt"));
-    // Keyboard twin: Down moves the same highlight.
-    let mut keys = build();
-    let _ = keys.key(press(KeyCode::Enter));
-    for _ in 0..11 {
-        let _ = keys.key(press(KeyCode::Down));
-    }
-    assert!(shows_item(&draw(&keys)?, 11));
+    let described = |ids: &[&str]| {
+        Description::new("Changing")
+            .field(Field::ticks("lists", "Lists").options(letters(ids)))
+            .field(Field::dropdown("device", "Device").options(letters(ids)))
+    };
+    let before = described(&["a", "b", "c", "d"]);
+    let mut input = Input::new();
+    input.set_ticked("lists", &["b", "d"]);
+    input.set_chosen("device", "d");
+    assert!(draw(&before, &input, 40, 20)?.shows("2 of 4 ticked"));
 
-    // A click on another field closes the open list.
-    scrolled.click(&mut form, &Target::Field("cover"))?;
-    assert!(!shows_item(&draw(&form)?, 11));
+    // "d" goes away: the count and the dropdown follow, and the input drops it on the next event.
+    let after = described(&["a", "b", "c"]);
+    let drawn = draw(&after, &input, 40, 20)?;
+    assert!(drawn.shows("1 of 3 ticked"), "{}", drawn.text());
+    assert!(drawn.shows("Device  choose… ▾"), "{}", drawn.text());
+    let _ = update(&after, &mut input, press(KeyCode::Tab));
+    assert_eq!(input.ticked("lists"), vec!["b"]);
+    assert_eq!(input.chosen("device"), None);
+
+    // It comes back as a new option: nothing remembers it was ticked or chosen.
+    let back = described(&["a", "b", "c", "d"]);
+    let drawn = draw(&back, &input, 40, 20)?;
+    assert!(drawn.shows("1 of 4 ticked"), "{}", drawn.text());
+    assert!(drawn.shows("Device  choose… ▾"));
     Ok(())
 }
 
 #[test]
-fn a_tick_kept_for_a_list_that_went_away_is_not_counted() -> TestResult {
-    let mut form = Form::new("F").field(
-        Field::ticks("lists", "Lists")
-            .options(choices(3))
-            .needs("Tick at least one"),
+fn a_click_focuses_or_activates_what_is_under_it_and_the_wheel_scrolls_the_list_under_it()
+-> TestResult {
+    let dir = std::env::temp_dir();
+    let description = Description::new("Everything")
+        .field(Field::text("name", "Name"))
+        .field(Field::ticks("lists", "Playlists").options(items(10)))
+        .field(
+            Field::dropdown("device", "Device")
+                .options(vec![Choice::new("a", "Alpha"), Choice::new("b", "Beta")]),
+        )
+        .field(
+            Field::radio("format", "Format")
+                .options(vec![Choice::new("mp3", "MP3"), Choice::new("m4a", "M4A")]),
+        )
+        .field(Field::toggle("keep", "Keep covers"))
+        .field(Field::folder("dest", "Destination"));
+    let mut input = Input::new();
+    input.set_text("dest", &dir.display().to_string());
+    let draw_all = |input: &Input| draw(&description, input, 60, 40);
+
+    // A click on a field focuses it; on a tick-list row it ticks that row.
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Field("name"))?,
+        Reaction::Handled
     );
-    form.set("lists", Value::Ticked(vec!["gone".into()]));
-    let drawn = draw(&form)?;
-    assert!(drawn.shows("0 of 3 ticked"));
-    assert_eq!(form.missing(), vec!["Tick at least one".to_owned()]);
-    assert!(!form.can_submit());
+    assert_eq!(input.focus(&description), Focus::Field("name"));
+    let row = Target::Row {
+        field: "lists",
+        index: 2,
+    };
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &row)?,
+        Reaction::Changed("lists")
+    );
+    assert_eq!(input.ticked("lists"), vec!["2"]);
+    assert_eq!(input.focus(&description), Focus::Field("lists"));
+
+    // The wheel over the list scrolls it: Item 0 leaves the rows.
+    assert!(shows_item(&draw_all(&input)?, 0));
+    for _ in 0..3 {
+        let _ =
+            draw_all(&input)?.mouse(&description, &mut input, &row, MouseEventKind::ScrollDown)?;
+    }
+    let drawn = draw_all(&input)?;
+    assert!(
+        !shows_item(&drawn, 0) && shows_item(&drawn, 6),
+        "{}",
+        drawn.text()
+    );
+
+    // A click opens the dropdown, a click on its row chooses and closes it.
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Field("device"))?,
+        Reaction::Handled
+    );
+    let open = draw_all(&input)?;
+    assert!(open.shows("Alpha") && open.shows("Beta"));
+    let beta = Target::Row {
+        field: "device",
+        index: 1,
+    };
+    assert_eq!(
+        open.click(&description, &mut input, &beta)?,
+        Reaction::Changed("device")
+    );
+    assert_eq!(input.chosen("device"), Some("b"));
+    assert!(!draw_all(&input)?.shows("Alpha"));
+
+    // A radio row chooses, a toggle flips.
+    let m4a = Target::Row {
+        field: "format",
+        index: 1,
+    };
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &m4a)?,
+        Reaction::Changed("format")
+    );
+    assert_eq!(input.chosen("format"), Some("m4a"));
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Field("keep"))?,
+        Reaction::Changed("keep")
+    );
+    assert!(input.flag("keep"));
+
+    // Browse opens the browser, whose Back closes it again.
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Browse("dest"))?,
+        Reaction::Handled
+    );
+    let browsing = draw_all(&input)?;
+    assert!(browsing.shows("[ Back ]"));
+    assert_eq!(
+        browsing.click(&description, &mut input, &Target::BrowserBack)?,
+        Reaction::Handled
+    );
+    assert!(!draw_all(&input)?.shows("[ Back ]"));
+
+    // The buttons.
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Primary)?,
+        Reaction::Continue
+    );
+    assert_eq!(
+        draw_all(&input)?.click(&description, &mut input, &Target::Cancel)?,
+        Reaction::Cancel
+    );
     Ok(())
 }
 
 #[test]
-fn the_browser_shows_the_end_of_a_long_path() -> TestResult {
-    let dir = std::env::temp_dir()
-        .join(format!("sdl-form-long-{}", std::process::id()))
-        .join("a-folder-name-long-enough-to-push-the-path-past-the-popup")
-        .join("the-folder-shown");
-    std::fs::create_dir_all(&dir)?;
-    let mut form = Form::new("F").field(Field::folder("dest", "Destination"));
-    form.set("dest", Value::Text(dir.display().to_string()));
-    let _ = form.key(press(KeyCode::Tab));
-    let _ = form.key(press(KeyCode::Enter));
-    let drawn = draw(&form)?;
-    let head = drawn.lines.first().ok_or("nothing drawn")?;
-    assert!(head.ends_with("the-folder-shown"), "{head:?}");
-    if let Some(root) = dir.ancestors().nth(2) {
-        std::fs::remove_dir_all(root)?;
-    }
+fn the_focused_button_is_drawn_filled_and_the_primary_button_reads_the_descriptions_word()
+-> TestResult {
+    use ratatui::buffer::Buffer;
+    use ratatui::style::{Color, Style};
+
+    let description = Description::new("Sources")
+        .field(Field::text("link", "Link"))
+        .primary("Apply 3 chosen");
+    let style = FormStyle {
+        button: Style::new().bg(Color::Magenta),
+        ..FormStyle::default()
+    };
+    let mut input = Input::new();
+    let fill_of = |input: &Input, target: &Target| -> Result<(Option<Color>, String), String> {
+        let area = Rect::new(0, 0, 50, 10);
+        let mut buf = Buffer::empty(area);
+        let hits = render(&description, input, area, &mut buf, &style);
+        let at = hits.area_of(target).ok_or("button not drawn")?;
+        let cell = buf.cell((at.x, at.y)).ok_or("no cell")?;
+        let text: String = (at.x..at.right())
+            .filter_map(|x| buf.cell((x, at.y)).map(|cell| cell.symbol().to_owned()))
+            .collect();
+        Ok((cell.style().bg, text))
+    };
+
+    // With the focus in the field no button is filled; the primary one carries the word.
+    let (fill, text) = fill_of(&input, &Target::Primary)?;
+    assert_eq!(
+        (fill, text.as_str()),
+        (Some(Color::Reset), "[ Apply 3 chosen ]")
+    );
+    // Tab to the primary button: it is filled, Cancel is not.
+    let _ = update(&description, &mut input, press(KeyCode::Tab));
+    assert_eq!(input.focus(&description), Focus::Primary);
+    assert_eq!(fill_of(&input, &Target::Primary)?.0, Some(Color::Magenta));
+    assert_eq!(fill_of(&input, &Target::Cancel)?.0, Some(Color::Reset));
+    // Tab again: the fill moves to Cancel.
+    let _ = update(&description, &mut input, press(KeyCode::Tab));
+    assert_eq!(fill_of(&input, &Target::Primary)?.0, Some(Color::Reset));
+    let (fill, text) = fill_of(&input, &Target::Cancel)?;
+    assert_eq!((fill, text.as_str()), (Some(Color::Magenta), "[ Cancel ]"));
     Ok(())
 }
