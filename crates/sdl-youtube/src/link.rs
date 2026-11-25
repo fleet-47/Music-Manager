@@ -152,27 +152,23 @@ where
     Ok(Linked {
         kind: listing.kind,
         pages: stream::unfold(
-            (listing.items.into_iter(), run, delivered, false),
-            |(mut items, run, delivered, ended)| async move {
-                if ended {
-                    return None;
-                }
+            (listing.items.into_iter(), run, delivered),
+            |(mut items, run, delivered)| async move {
                 let item = items.next()?;
                 let page = if item.url.is_empty() {
-                    Ok(Page {
+                    Page {
                         entries: Vec::new(),
                         unreadable: 1,
-                    })
+                    }
                 } else if delivered.contains(&key_of(&item)) {
-                    Ok(Page {
+                    Page {
                         entries: vec![Entry::Delivered(key_of(&item))],
                         unreadable: 0,
-                    })
+                    }
                 } else {
                     read_page(&run, &item).await
                 };
-                let ended = page.is_err();
-                Some((page, (items, run, delivered, ended)))
+                Some((Ok(page), (items, run, delivered)))
             },
         )
         .boxed(),
@@ -219,20 +215,26 @@ fn key_of(item: &LinkItem) -> String {
 }
 
 /// The page of one item: its own metadata, read with
-/// `yt-dlp --dump-single-json --no-playlist -- <item url>`.
-async fn read_page<F, Fut>(run: &F, item: &LinkItem) -> Result<Page, ErrorInfo>
+/// `yt-dlp --dump-single-json --no-playlist -- <item url>`. An item that cannot be read is left
+/// out and counted (F5), so the items after it go on.
+async fn read_page<F, Fut>(run: &F, item: &LinkItem) -> Page
 where
     F: Fn(Vec<OsString>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, YoutubeError>>,
 {
-    let song = run(args(&["--dump-single-json", "--no-playlist"], &item.url))
+    match run(args(&["--dump-single-json", "--no-playlist"], &item.url))
         .await
         .and_then(|out| parse_item(&out, item))
-        .map_err(|error| notice(&item.url, &error))?;
-    Ok(Page {
-        entries: vec![Entry::Wanted(Box::new(song))],
-        unreadable: 0,
-    })
+    {
+        Ok(song) => Page {
+            entries: vec![Entry::Wanted(Box::new(song))],
+            unreadable: 0,
+        },
+        Err(_) => Page {
+            entries: Vec::new(),
+            unreadable: 1,
+        },
+    }
 }
 
 /// The notice for a link or an item of it that could not be read.
@@ -561,6 +563,40 @@ mod tests {
             [
                 unreadable.clone(),
                 unreadable,
+                one(link_song(
+                    "A",
+                    "Chan",
+                    "a",
+                    "https://music.youtube.com/watch?v=a",
+                    true
+                )),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_item_whose_own_metadata_cannot_be_read_is_counted_and_the_rest_go_on() -> TestResult
+    {
+        let url = "https://music.youtube.com/playlist?list=PL1";
+        let listing = r#"{"_type":"playlist","id":"PL1","title":"Mix","entries":[
+            {"url":"https://music.youtube.com/watch?v=x","title":"X","id":"x"},
+            {"url":"https://music.youtube.com/watch?v=a","title":"A","id":"a"}]}"#;
+        let tool = Recorded::new(&[
+            (url, listing),
+            ("https://music.youtube.com/watch?v=a", ITEM_A),
+        ]);
+        let run = tool.clone();
+        let linked = pages_with(move |args| run.run(&args), url, HashSet::new())
+            .await
+            .map_err(|error| error.message)?;
+        assert_eq!(
+            pages_of(linked).await?,
+            [
+                Page {
+                    entries: Vec::new(),
+                    unreadable: 1,
+                },
                 one(link_song(
                     "A",
                     "Chan",

@@ -111,8 +111,12 @@ impl From<SpotifyError> for ErrorInfo {
                     advice: "Sync again to sign in.".to_owned(),
                 }
             }
-            SpotifyError::BadListId(_) | SpotifyError::Api(_) => Self {
+            SpotifyError::BadListId(_) => Self {
                 message: error.to_string(),
+                advice: "Try again later.".to_owned(),
+            },
+            SpotifyError::Api(_) => Self {
+                message: "Spotify could not be reached or did not answer.".to_owned(),
                 advice: "Try again later.".to_owned(),
             },
         }
@@ -211,7 +215,10 @@ pub enum Resumed {
     Session(Box<Session>),
     /// The browser sign-in is needed: no stored token, the Keychain could not be read, or Spotify
     /// refused the stored token.
-    BrowserNeeded,
+    BrowserNeeded {
+        /// Why the Keychain could not be read, in plain words, or `None`.
+        keychain_problem: Option<String>,
+    },
 }
 
 /// Sign in without the browser (F4): read the refresh token from the macOS Keychain (service
@@ -224,7 +231,7 @@ pub enum Resumed {
 ///
 /// # Errors
 /// An API or network failure that is not a refusal ([`SpotifyError::Api`]). A refusal (HTTP 400 or
-/// 401 from the token call) is `Ok(Resumed::BrowserNeeded)`.
+/// 401 from the token call) is `Ok(Resumed::BrowserNeeded { .. })`.
 pub async fn resume(client_id: &str) -> Result<Resumed, SpotifyError> {
     resume_with(Arc::new(Keychain), client_id).await
 }
@@ -233,8 +240,18 @@ pub async fn resume(client_id: &str) -> Result<Resumed, SpotifyError> {
 async fn resume_with(store: Arc<dyn TokenStore>, client_id: &str) -> Result<Resumed, SpotifyError> {
     let reader = Arc::clone(&store);
     // A Keychain that cannot be read never fails a resume: the browser sign-in takes over.
-    let Ok(Ok(Some(stored))) = tokio::task::spawn_blocking(move || reader.read()).await else {
-        return Ok(Resumed::BrowserNeeded);
+    let stored = match tokio::task::spawn_blocking(move || reader.read()).await {
+        Ok(Ok(Some(stored))) => stored,
+        Ok(Err(reason)) => {
+            return Ok(Resumed::BrowserNeeded {
+                keychain_problem: Some(reason),
+            });
+        }
+        Ok(Ok(None)) | Err(_) => {
+            return Ok(Resumed::BrowserNeeded {
+                keychain_problem: None,
+            });
+        }
     };
     let (client, problem) = new_client(client_id, store);
     set_token(
@@ -247,7 +264,11 @@ async fn resume_with(store: Arc<dyn TokenStore>, client_id: &str) -> Result<Resu
     .await?;
     match client.refresh_token().await {
         Ok(()) => {}
-        Err(error) if is_refusal(&error) => return Ok(Resumed::BrowserNeeded),
+        Err(error) if is_refusal(&error) => {
+            return Ok(Resumed::BrowserNeeded {
+                keychain_problem: take_problem(&problem),
+            });
+        }
         Err(error) => return Err(classify(error).await),
     }
     keep_refresh_token(&client, &stored).await?;
@@ -773,10 +794,28 @@ mod tests {
             ..Memory::default()
         };
         let resumed = resume_with(Arc::new(store), "client").await?;
-        assert!(matches!(resumed, Resumed::BrowserNeeded));
+        assert!(
+            matches!(resumed, Resumed::BrowserNeeded { keychain_problem: Some(ref reason) } if reason == "cannot read"),
+            "{resumed:?}"
+        );
         let empty = resume_with(Arc::new(Memory::default()), "client").await?;
-        assert!(matches!(empty, Resumed::BrowserNeeded));
+        assert!(matches!(
+            empty,
+            Resumed::BrowserNeeded {
+                keychain_problem: None
+            }
+        ));
         Ok(())
+    }
+
+    #[test]
+    fn a_failed_api_call_is_shown_in_plain_words_without_the_library_error() {
+        let notice = ErrorInfo::from(SpotifyError::Api(ClientError::InvalidToken));
+        assert_eq!(
+            notice.message,
+            "Spotify could not be reached or did not answer."
+        );
+        assert!(!notice.message.contains("token"), "{}", notice.message);
     }
 
     #[test]
