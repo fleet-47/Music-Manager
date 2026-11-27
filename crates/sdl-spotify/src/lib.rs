@@ -29,7 +29,7 @@ use rspotify::{CallbackError, Config, Credentials, OAuth, TokenCallback};
 mod keychain;
 use keychain::{Keychain, TokenStore};
 use sdl_core::{
-    Entry, ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Page, Pages, SongSource,
+    Entry, ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Page, Pages, Route, SongSource,
     WantedSong,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -601,7 +601,10 @@ fn page_of<T>(rows: Vec<T>, row: impl Fn(T) -> Row) -> Page {
     let mut page = Page::default();
     for row in rows.into_iter().map(row) {
         match row {
-            Row::Song(song) => page.entries.push(Entry::Wanted(song)),
+            Row::Song(song) => page.entries.push(Entry::Wanted {
+                song,
+                route: Route::Search,
+            }),
             Row::NotASong => {}
             Row::Unreadable => page.unreadable = page.unreadable.saturating_add(1),
         }
@@ -1002,8 +1005,8 @@ mod tests {
         );
         let items: Vec<PlaylistItem> = serde_json::from_str(&json)?;
         let page = playlist_page(items);
-        let song = |id: &str, title: &str| {
-            Entry::Wanted(Box::new(WantedSong {
+        let song = |id: &str, title: &str| Entry::Wanted {
+            song: Box::new(WantedSong {
                 source: SongSource::Spotify {
                     track_id: id.to_owned(),
                 },
@@ -1017,7 +1020,8 @@ mod tests {
                 isrc: Some("GBAAA2000001".to_owned()),
                 duration: Some(Duration::from_secs(213)),
                 cover_url: Some("https://i/cover.jpg".to_owned()),
-            }))
+            }),
+            route: Route::Search,
         };
         assert_eq!(
             page,

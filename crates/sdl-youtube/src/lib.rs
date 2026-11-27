@@ -11,7 +11,7 @@ mod link;
 mod matching;
 
 pub use fetch::{Audio, Fetched, fetch};
-pub use link::{LinkKind, Linked, pages, route};
+pub use link::{LinkKind, Linked, pages};
 pub use matching::Matcher;
 
 /// Run the real `yt-dlp` and return what it printed on stdout.

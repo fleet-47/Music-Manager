@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use sdl_core::{Entry, ErrorInfo, Page, Pages, Route, SongSource, WantedSong};
+use sdl_core::{
+    Entry, ErrorInfo, Page, Pages, Route, SongSource, Source, SourceId, SourceKind, WantedSong,
+};
 use serde::Deserialize;
 use url::Url;
 
@@ -17,14 +19,10 @@ use crate::YoutubeError;
 /// What a link is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkKind {
-    /// A playlist link: it becomes a saved source named after the playlist (F5).
-    Playlist {
-        /// Playlist title; the playlist file is named after it (F7). The id when the title is
-        /// empty.
-        name: String,
-        /// Playlist id, the file-name fallback.
-        id: String,
-    },
+    /// A playlist link: it becomes a saved, ticked source (F5). Its ID is the playlist's own ID,
+    /// its name the playlist's title (the ID when the title is empty), and its address the one
+    /// it was read from, so it can be listed again.
+    Playlist(Source),
     /// A single video: its song joins the library's one `Links` source (F5).
     Song,
 }
@@ -147,7 +145,7 @@ where
 {
     let listing = run(args(&["--dump-single-json", "--flat-playlist"], url))
         .await
-        .and_then(|out| parse_listing(&out))
+        .and_then(|out| parse_listing(&out, url))
         .map_err(|error| notice(url, &error))?;
     Ok(Linked {
         kind: listing.kind,
@@ -175,29 +173,12 @@ where
     })
 }
 
-/// How a song this crate listed is to be got (F3): an item on `music.youtube.com` is its own
-/// source and is fetched directly; every other song, plain `YouTube` included, is matched.
-#[must_use]
-pub fn route(song: &WantedSong) -> Route {
-    match &song.source {
-        SongSource::Link {
-            item_url,
-            direct: true,
-            ..
-        } => Route::Link {
-            url: item_url.clone(),
-        },
-        SongSource::Link { .. } | SongSource::Spotify { .. } => Route::Search,
-    }
-}
-
 /// The key of a listed item (F8), by the same rule as the song it will become.
 fn key_of(item: &LinkItem) -> String {
     WantedSong {
         source: SongSource::Link {
             item_url: item.url.clone(),
             video_id: item.id.clone(),
-            direct: false,
         },
         title: String::new(),
         artists: Vec::new(),
@@ -227,13 +208,28 @@ where
         .and_then(|out| parse_item(&out, item))
     {
         Ok(song) => Page {
-            entries: vec![Entry::Wanted(Box::new(song))],
+            entries: vec![Entry::Wanted {
+                route: route_of(item, &song),
+                song: Box::new(song),
+            }],
             unreadable: 0,
         },
         Err(_) => Page {
             entries: Vec::new(),
             unreadable: 1,
         },
+    }
+}
+
+/// How an item's audio is got (F3): an item on `music.youtube.com` is its own source and is
+/// fetched as given; every other item, plain `YouTube` included, is matched. The one place the
+/// rule lives.
+fn route_of(item: &LinkItem, song: &WantedSong) -> Route {
+    match &song.source {
+        SongSource::Link { item_url, .. } if is_music_link(&item.url) => Route::Link {
+            url: item_url.clone(),
+        },
+        _ => Route::Search,
     }
 }
 
@@ -252,7 +248,7 @@ fn parse_json(bytes: &[u8]) -> Result<Json, YoutubeError> {
     serde_json::from_slice(bytes).map_err(|error| YoutubeError::Listing(error.to_string()))
 }
 
-fn parse_listing(bytes: &[u8]) -> Result<LinkListing, YoutubeError> {
+fn parse_listing(bytes: &[u8], address: &str) -> Result<LinkListing, YoutubeError> {
     let json = parse_json(bytes)?;
     if json.kind.as_deref() != Some("playlist") {
         // A single video: its own URL as typed (so a `music.youtube.com` link stays one).
@@ -285,7 +281,12 @@ fn parse_listing(bytes: &[u8]) -> Result<LinkListing, YoutubeError> {
         })
         .collect();
     Ok(LinkListing {
-        kind: LinkKind::Playlist { name, id },
+        kind: LinkKind::Playlist(Source {
+            id: SourceId(id),
+            kind: SourceKind::LinkPlaylist,
+            name,
+            address: Some(address.to_owned()),
+        }),
         items,
     })
 }
@@ -301,7 +302,6 @@ fn parse_item(bytes: &[u8], item: &LinkItem) -> Result<WantedSong, YoutubeError>
         source: SongSource::Link {
             item_url: text(json.webpage_url).unwrap_or_else(|| item.url.clone()),
             video_id,
-            direct: is_music_link(&item.url),
         },
         title,
         artists: artist.into_iter().collect(),
@@ -405,12 +405,11 @@ mod tests {
             .collect()
     }
 
-    fn link_song(title: &str, artist: &str, id: &str, url: &str, direct: bool) -> WantedSong {
+    fn link_song(title: &str, artist: &str, id: &str, url: &str) -> WantedSong {
         WantedSong {
             source: SongSource::Link {
                 item_url: url.to_owned(),
                 video_id: id.to_owned(),
-                direct,
             },
             title: title.to_owned(),
             artists: vec![artist.to_owned()],
@@ -425,9 +424,17 @@ mod tests {
         }
     }
 
+    /// The page of one `music.youtube.com` song: fetched as given (F3).
     fn one(song: WantedSong) -> Page {
+        let url = match &song.source {
+            SongSource::Link { item_url, .. } => item_url.clone(),
+            _ => String::new(),
+        };
         Page {
-            entries: vec![Entry::Wanted(Box::new(song))],
+            entries: vec![Entry::Wanted {
+                song: Box::new(song),
+                route: Route::Link { url },
+            }],
             unreadable: 0,
         }
     }
@@ -453,13 +460,6 @@ mod tests {
         )
         .await
         .map_err(|error| error.message)?;
-        assert_eq!(
-            linked.kind,
-            LinkKind::Playlist {
-                name: "Road trip".to_owned(),
-                id: "PL1".to_owned()
-            }
-        );
         let pages = pages_of(linked).await?;
         assert_eq!(
             pages,
@@ -468,15 +468,13 @@ mod tests {
                     "B",
                     "Chan",
                     "b",
-                    "https://music.youtube.com/watch?v=b",
-                    true
+                    "https://music.youtube.com/watch?v=b"
                 )),
                 one(link_song(
                     "A",
                     "Chan",
                     "a",
-                    "https://music.youtube.com/watch?v=a",
-                    true
+                    "https://music.youtube.com/watch?v=a"
                 )),
             ]
         );
@@ -521,8 +519,7 @@ mod tests {
                     "A",
                     "Chan",
                     "a",
-                    "https://music.youtube.com/watch?v=a",
-                    true
+                    "https://music.youtube.com/watch?v=a"
                 )),
             ]
         );
@@ -567,8 +564,7 @@ mod tests {
                     "A",
                     "Chan",
                     "a",
-                    "https://music.youtube.com/watch?v=a",
-                    true
+                    "https://music.youtube.com/watch?v=a"
                 )),
             ]
         );
@@ -601,8 +597,7 @@ mod tests {
                     "A",
                     "Chan",
                     "a",
-                    "https://music.youtube.com/watch?v=a",
-                    true
+                    "https://music.youtube.com/watch?v=a"
                 )),
             ]
         );
@@ -647,12 +642,15 @@ mod tests {
         .await
         .map_err(|error| error.message)?;
         let pages = pages_of(linked).await?;
-        let wanted = |song: WantedSong| Entry::Wanted(Box::new(song));
+        let wanted = |song: WantedSong| Entry::Wanted {
+            song: Box::new(song),
+            route: Route::Search,
+        };
         let expected_first = WantedSong {
             album: Some("Album".to_owned()),
             duration: Some(Duration::from_secs(213)),
             cover_url: Some("https://i.ytimg.com/vi/v/maxresdefault.jpg".to_owned()),
-            ..link_song("Song", "Band", "v", url, false)
+            ..link_song("Song", "Band", "v", url)
         };
         let expected_second = WantedSong {
             cover_url: Some("https://i/w.webp".to_owned()),
@@ -661,7 +659,6 @@ mod tests {
                 "Channel",
                 "w",
                 "https://www.youtube.com/watch?v=w",
-                false,
             )
         };
         assert_eq!(
@@ -681,8 +678,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_music_youtube_item_is_fetched_directly_and_every_other_item_is_matched() -> TestResult
-    {
+    async fn a_music_youtube_item_carries_its_own_address_and_every_other_item_is_searched()
+    -> TestResult {
         let url = "https://www.youtube.com/playlist?list=PL";
         let listing = r#"{"_type":"playlist","id":"PL","title":"Mix","entries":[
             {"url":"https://music.youtube.com/watch?v=m","id":"m"},
@@ -699,10 +696,10 @@ mod tests {
             .map_err(|error| error.message)?;
         let routes: Vec<Route> = pages_of(linked)
             .await?
-            .iter()
-            .flat_map(|page| &page.entries)
+            .into_iter()
+            .flat_map(|page| page.entries)
             .filter_map(|entry| match entry {
-                Entry::Wanted(song) => Some(route(song)),
+                Entry::Wanted { route, .. } => Some(route),
                 Entry::Delivered(_) => None,
             })
             .collect();
@@ -714,6 +711,26 @@ mod tests {
                 },
                 Route::Search,
             ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_playlist_link_answers_with_a_source_that_keeps_the_address_it_was_read_from()
+    -> TestResult {
+        let address = "https://www.youtube.com/playlist?list=PL1&si=x";
+        let tool = Recorded::new(&[(address, PLAYLIST)]);
+        let linked = pages_with(move |args| tool.run(&args), address, HashSet::new())
+            .await
+            .map_err(|error| error.message)?;
+        assert_eq!(
+            linked.kind,
+            LinkKind::Playlist(Source {
+                id: SourceId("PL1".to_owned()),
+                kind: SourceKind::LinkPlaylist,
+                name: "Road trip".to_owned(),
+                address: Some(address.to_owned()),
+            })
         );
         Ok(())
     }
@@ -736,7 +753,7 @@ mod tests {
     #[test]
     fn unreadable_json_is_a_listing_error() {
         assert!(matches!(
-            parse_listing(b"not json"),
+            parse_listing(b"not json", "https://x/y"),
             Err(YoutubeError::Listing(_))
         ));
     }
@@ -757,7 +774,6 @@ mod tests {
             SongSource::Link {
                 item_url: "https://www.youtube.com/watch?v=v".into(),
                 video_id: "v".into(),
-                direct: true,
             }
         );
         Ok(())
@@ -776,7 +792,6 @@ mod tests {
             SongSource::Link {
                 item_url: "https://www.youtube.com/watch?v=x".into(),
                 video_id: "listed".into(),
-                direct: false,
             }
         );
         Ok(())
