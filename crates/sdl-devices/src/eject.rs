@@ -199,6 +199,7 @@ mod tests {
             mount_point: path.to_path_buf(),
             volume_uuid: None,
             free_bytes: 0,
+            size_bytes: None,
             disk_image: false,
             not_mounted: None,
         }

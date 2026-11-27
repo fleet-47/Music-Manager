@@ -30,6 +30,9 @@ struct VolumeInfo {
     #[serde(rename = "APFSContainerFree")]
     apfs_container_free: Option<u64>,
     free_space: Option<u64>,
+    /// The volume's total size; some file systems give only `Size`.
+    total_size: Option<u64>,
+    size: Option<u64>,
     /// Empty for a partition that holds no file system (`Apple_APFS_ISC`, a partition map).
     filesystem_type: Option<String>,
     /// `Disk Image` for a mounted disk image; a physical drive names its bus (`USB`, `Apple
@@ -188,6 +191,11 @@ fn device_of(info: VolumeInfo, fallback_mount: PathBuf, not_mounted: Option<Stri
         mount_point,
         volume_uuid: info.volume_uuid.filter(|uuid| !uuid.is_empty()),
         free_bytes: info.apfs_container_free.or(info.free_space).unwrap_or(0),
+        size_bytes: if not_mounted.is_none() {
+            info.total_size.or(info.size)
+        } else {
+            None
+        },
         disk_image,
         not_mounted,
     }
@@ -447,8 +455,12 @@ fn watch_dir(dir: &Path) -> Result<DeviceWatch, DevicesError> {
 /// # Errors
 /// [`DevicesError::Io`] when the device's root cannot be read.
 pub async fn folders(device: &Device) -> Result<Vec<String>, DevicesError> {
-    // One small folder: read it on the calling task.
-    std::future::ready(folders_in(&device.mount_point)).await
+    let root = device.mount_point.clone();
+    tokio::task::spawn_blocking(move || folders_in(&root))
+        .await
+        .map_err(|error| {
+            DevicesError::Library(sdl_library::LibraryError::Task(error.to_string()))
+        })?
 }
 
 fn folders_in(root: &Path) -> Result<Vec<String>, DevicesError> {
@@ -720,6 +732,43 @@ mod tests {
     }
 
     #[test]
+    fn a_mounted_players_size_is_its_total_size_else_its_size_and_a_player_not_mounted_has_none()
+    -> TestResult {
+        let mounted = |keys: &str| {
+            format!(
+                r#"<plist version="1.0"><dict>
+	<key>MountPoint</key><string>/Volumes/SNOWSKY</string>
+	<key>RemovableMediaOrExternalDevice</key><true/>
+	<key>VolumeName</key><string>SNOWSKY</string>
+	{keys}
+</dict></plist>"#
+            )
+        };
+        let size_of = |keys: &str| -> Result<Option<u64>, plist::Error> {
+            let info: VolumeInfo = plist::from_bytes(mounted(keys).as_bytes())?;
+            Ok(device_of(info, PathBuf::new(), None).size_bytes)
+        };
+        assert_eq!(
+            size_of(
+                "<key>TotalSize</key><integer>128000000000</integer><key>Size</key><integer>99</integer>"
+            )?,
+            Some(128_000_000_000)
+        );
+        assert_eq!(
+            size_of("<key>Size</key><integer>41943040</integer>")?,
+            Some(41_943_040)
+        );
+        let info: VolumeInfo = plist::from_bytes(
+            unmounted_info(true)
+                .replace("</dict>", "<key>TotalSize</key><integer>5</integer></dict>")
+                .as_bytes(),
+        )?;
+        let unmounted = unmounted_device("disk1s4", info).ok_or("a device")?;
+        assert_eq!(unmounted.size_bytes, None);
+        Ok(())
+    }
+
+    #[test]
     fn the_mount_step_runs_diskutil_mount_with_the_device_identifier() {
         assert_eq!(
             mount_args("disk4s2"),
@@ -770,14 +819,25 @@ mod tests {
     }
 
     #[test]
-    fn folders_are_the_top_level_folders_without_dot_names() -> TestResult {
+    fn a_players_folders_are_its_top_level_folders_sorted_without_dot_names_read_off_the_async_task()
+    -> TestResult {
         let dir = tempfile::tempdir()?;
-        for name in ["Music", "Podcasts", ".Trashes", ".fseventsd"] {
+        for name in ["Podcasts", "Music", ".Trashes", ".fseventsd"] {
             std::fs::create_dir(dir.path().join(name))?;
         }
         std::fs::write(dir.path().join("readme.txt"), b"x")?;
         std::fs::create_dir_all(dir.path().join("Music/Deep"))?;
-        assert_eq!(folders_in(dir.path())?, ["Music", "Podcasts"]);
+        let player = Device {
+            name: "SNOWSKY".into(),
+            mount_point: dir.path().to_path_buf(),
+            volume_uuid: None,
+            free_bytes: 0,
+            size_bytes: None,
+            disk_image: false,
+            not_mounted: None,
+        };
+        let listed = crate::testing::off_the_async_task(|| folders(&player), || {})?;
+        assert_eq!(listed?, ["Music", "Podcasts"]);
         Ok(())
     }
 
@@ -793,6 +853,7 @@ mod tests {
                     name,
                     volume_uuid: None,
                     free_bytes: 0,
+                    size_bytes: None,
                     disk_image: false,
                     not_mounted: None,
                 })

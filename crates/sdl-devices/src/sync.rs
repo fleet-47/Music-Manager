@@ -134,18 +134,35 @@ impl DestinationSync {
     /// replaced. Remembers what it wrote.
     pub async fn write(&self, file: &SyncFile) -> WriteOutcome {
         let destination = &file.destination;
-        match existing_in_any_format(destination) {
-            Ok(None) => {}
-            Ok(Some(_)) => return WriteOutcome::AlreadyThere,
-            Err(DevicesError::Io { source, .. }) => return failed(&source),
-            Err(other) => return WriteOutcome::Failed(other.to_string()),
+        let (folder, base) = (
+            destination.parent().unwrap_or(&self.base).to_path_buf(),
+            self.base.clone(),
+        );
+        let (checked, written) = (destination.clone(), Arc::clone(&self.written));
+        // The checks and the folders are file work: off the async task, and recorded on the
+        // thread itself so they land even when the caller drops this future.
+        let prepared =
+            tokio::task::spawn_blocking(move || -> Result<Option<WriteOutcome>, WriteOutcome> {
+                match existing_in_any_format(&checked) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => return Ok(Some(WriteOutcome::AlreadyThere)),
+                    Err(DevicesError::Io { source, .. }) => return Err(failed(&source)),
+                    Err(other) => return Err(WriteOutcome::Failed(other.to_string())),
+                }
+                let made = missing_folders(&folder, &base);
+                std::fs::create_dir_all(&folder).map_err(|source| failed(&source))?;
+                written
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(made);
+                Ok(None)
+            })
+            .await;
+        match prepared {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(outcome)) | Err(outcome)) => return outcome,
+            Err(error) => return WriteOutcome::Failed(error.to_string()),
         }
-        let folder = destination.parent().unwrap_or(&self.base);
-        let made = missing_folders(folder, &self.base);
-        if let Err(source) = std::fs::create_dir_all(folder) {
-            return failed(&source);
-        }
-        self.record(made);
         match self.preset {
             Some(preset) if !preset.format.holds(&file.source) => {
                 match convert_file(&file.source, destination, preset).await {
@@ -201,11 +218,52 @@ impl DestinationSync {
             Some(device) => presence(device).await,
             None => Ok(Presence::NotAVolume),
         };
-        self.finish_with(volume)
+        let finishing = self.finishing();
+        tokio::task::spawn_blocking(move || finishing.run(volume))
+            .await
+            .unwrap_or_else(|error| Finished {
+                notices: vec![error.to_string()],
+                ..Finished::default()
+            })
     }
 
     /// [`DestinationSync::finish`], given what is at the player's mount point now.
+    #[cfg(test)]
     pub(crate) fn finish_with(&self, volume: Result<Presence, DevicesError>) -> Finished {
+        self.finishing().run(volume)
+    }
+
+    /// What the finish needs, owned so it can run on a blocking thread.
+    fn finishing(&self) -> Finishing {
+        Finishing {
+            root: self.root.clone(),
+            base: self.base.clone(),
+            playlists: self.playlists.clone(),
+            is_player: self.player.is_some(),
+            written: Arc::clone(&self.written),
+        }
+    }
+
+    /// The plan's summary, with the reason it cannot start when it cannot.
+    #[must_use]
+    pub const fn summary(&self) -> &PlanSummary {
+        &self.summary
+    }
+}
+
+/// The end of a sync, owned: its playlists and the clean-up of a player.
+struct Finishing {
+    root: PathBuf,
+    base: PathBuf,
+    playlists: Vec<SendPlaylist>,
+    is_player: bool,
+    written: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl Finishing {
+    /// Write each ticked playlist at the destination's root, listing only the songs present there
+    /// with the extension each has there; then clean up a player that is still mounted.
+    fn run(&self, volume: Result<Presence, DevicesError>) -> Finished {
         let mut finished = Finished::default();
         for playlist in &self.playlists {
             let mut songs = Vec::new();
@@ -218,16 +276,21 @@ impl DestinationSync {
             }
             match playlists::write(&self.root, &playlist.file, &playlist.name, &songs) {
                 Ok(()) => {
-                    self.record([self.root.join(&playlist.file)]);
+                    self.record(self.root.join(&playlist.file));
                     finished.playlists.push(playlist.file.clone());
                 }
                 Err(error) => finished.notices.push(error.to_string()),
             }
         }
-        if self.player.is_some() {
+        if self.is_player {
             match volume {
                 Ok(Presence::Same) => {
-                    if let Err(error) = clean_up(&self.base, &self.written()) {
+                    let written = self
+                        .written
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    if let Err(error) = clean_up(&self.base, &written) {
                         finished.notices.push(error.to_string());
                     }
                 }
@@ -238,18 +301,11 @@ impl DestinationSync {
         finished
     }
 
-    /// The files this sync wrote and the folders it made.
-    fn written(&self) -> Vec<PathBuf> {
+    fn record(&self, path: PathBuf) {
         self.written
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// The plan's summary, with the reason it cannot start when it cannot.
-    #[must_use]
-    pub const fn summary(&self) -> &PlanSummary {
-        &self.summary
+            .push(path);
     }
 }
 
@@ -382,7 +438,7 @@ mod tests {
     use sdl_core::{DestinationChoice, Device, Place, SongId};
 
     use super::*;
-    use crate::testing::put;
+    use crate::testing::{off_the_async_task, put};
     use crate::volumes::Presence;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -407,6 +463,7 @@ mod tests {
             mount_point: mount.to_path_buf(),
             volume_uuid: None,
             free_bytes: 1_000_000,
+            size_bytes: None,
             disk_image: false,
             not_mounted: None,
         }
@@ -782,6 +839,54 @@ mod tests {
             .collect();
         assert_eq!(destinations, [folder.path().join("A/Al/ok.opus")]);
         assert_eq!(planned.summary().files, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn finishing_and_writing_do_their_file_work_off_the_async_task() -> TestResult {
+        let library = tempfile::tempdir()?;
+        let music_root = tempfile::tempdir()?;
+        let out = tempfile::tempdir()?;
+        let lib = sdl_core::Library::at("Me", library.path(), true);
+        put(&out.path().join("A/Al/one.opus"), b"x")?;
+        let mix = SendPlaylist {
+            name: "Mix".into(),
+            file: "Mix.m3u8".into(),
+            songs: vec![Place::new(&lib, "A", Some("Al"), "one", "id")],
+        };
+        let finishing = plan(
+            Target::Folder(out.path().to_path_buf()),
+            Vec::new(),
+            vec![mix],
+            music_root.path(),
+            &DestinationChoice::default(),
+        )?;
+        let mix_file = out.path().join("Mix.m3u8");
+        let finished = off_the_async_task(
+            || finishing.finish(),
+            || {
+                assert!(
+                    !mix_file.exists(),
+                    "the playlist was written on the async task"
+                );
+            },
+        )?;
+        assert_eq!(finished.playlists, ["Mix.m3u8"]);
+        assert!(mix_file.exists());
+        let writing = plan(
+            Target::Folder(out.path().to_path_buf()),
+            vec![song("two", library.path(), "B/Bl/two.opus")?],
+            Vec::new(),
+            music_root.path(),
+            &DestinationChoice::default(),
+        )?;
+        let folder = out.path().join("B/Bl");
+        let file = writing.files().first().ok_or("a file to write")?;
+        let outcome = off_the_async_task(
+            || writing.write(file),
+            || assert!(!folder.exists(), "the folder was made on the async task"),
+        )?;
+        assert_eq!(outcome, WriteOutcome::Written);
         Ok(())
     }
 }

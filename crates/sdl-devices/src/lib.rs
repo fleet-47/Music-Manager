@@ -88,16 +88,53 @@ mod testing {
         file
     }
 
-    /// The owner's own library with its folder at `root` itself.
-    pub(crate) fn lib(root: &Path) -> sdl_core::Library {
-        sdl_core::Library::at("Me", root, true)
-    }
-
     /// Write `content` at `path`, making its folders.
     pub(crate) fn put(path: &Path, content: &[u8]) -> Result<(), std::io::Error> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, content)
+    }
+
+    /// Run `work` on a runtime whose only blocking thread is held, and answer what it gave.
+    /// Work that is on the blocking pool cannot finish while the pool is held; work that blocks
+    /// the async task itself finishes at once. `while_held` runs while the work is still waiting
+    /// for the pool, to look at what it has done so far. The error says which went wrong.
+    ///
+    /// # Errors
+    /// `work` finished while the blocking pool was held: it did file work on the async task.
+    pub(crate) fn off_the_async_task<F, Fut>(
+        work: F,
+        while_held: impl FnOnce(),
+    ) -> Result<Fut::Output, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future,
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let holder = tokio::task::spawn_blocking(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            });
+            started_rx.recv().map_err(|error| error.to_string())?;
+            let mut running = Box::pin(work());
+            let early =
+                tokio::time::timeout(std::time::Duration::from_millis(150), &mut running).await;
+            if early.is_ok() {
+                let _ = release_tx.send(());
+                return Err("it finished while the blocking pool was held: its file work runs on the async task".to_owned());
+            }
+            while_held();
+            let _ = release_tx.send(());
+            holder.await.map_err(|error| error.to_string())?;
+            Ok(running.await)
+        })
     }
 }
