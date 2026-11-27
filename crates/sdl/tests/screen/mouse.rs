@@ -44,13 +44,15 @@ fn player(name: &str) -> (Device, DestinationLine) {
         mount_point: PathBuf::from(format!("/Volumes/{name}")),
         volume_uuid: Some(format!("U-{name}")),
         free_bytes: 1,
+        size_bytes: None,
         disk_image: false,
         not_mounted: None,
     };
     let line = DestinationLine {
         destination: Destination::player(&device),
         plugged_in: true,
-        format: None,
+        choice: sdl_core::DestinationChoice::default(),
+        other_library: None,
         songs_in_selection: 0,
         songs_there: 0,
         free_bytes: None,

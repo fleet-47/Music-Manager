@@ -44,6 +44,7 @@ fn held(id: &str, song: WantedSong, kind: SourceKind) -> HeldSong {
             id: SourceId("gym".to_owned()),
             kind,
             name: "Gym".to_owned(),
+            address: None,
         }],
         candidates: vec![
             candidate("v1", "Wanted Song", 214),
@@ -81,7 +82,6 @@ fn review_lists_held_songs_shows_choices_and_sends_what_was_chosen() -> Test {
             SongSource::Link {
                 item_url: "https://example.com/x".to_owned(),
                 video_id: String::new(),
-                direct: false,
             },
         ),
         SourceKind::SingleLinks,

@@ -60,8 +60,11 @@ impl App {
         // A notice is on top of everything.
         if self.notice().is_some() {
             if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                self.dismissed = Some(self.state.notices.len());
-                return send(Command::DismissNotice);
+                let Some(id) = self.shown_notice().map(|notice| notice.id) else {
+                    return Vec::new();
+                };
+                self.dismissed.push(id);
+                return send(Command::DismissNotice(id));
             }
             return Vec::new();
         }
@@ -101,7 +104,6 @@ impl App {
             }
             KeyCode::Char('s') => return self.stop_or_pause(),
             KeyCode::Char('i') if !self.state.tools.missing.is_empty() => {
-                self.asked.installing = true;
                 return send(Command::InstallTools);
             }
             KeyCode::Char('q') => return self.quit_or_ask(),
@@ -253,7 +255,6 @@ impl App {
     fn answer_eject(&mut self, question: EjectPopup, yes: bool) -> Vec<Cmd> {
         self.asked.eject_answered = self.state.eject.is_some();
         if yes {
-            self.ejecting = Some(question.device.id().to_owned());
             send(Command::Eject(question.device))
         } else {
             send(Command::KeepMounted)
@@ -368,6 +369,12 @@ impl App {
                 Some(SignInState::NeedsBrowser | SignInState::WaitingForBrowser),
             ) => (send(Command::CancelSignIn), true),
             (Reaction::Cancel, _) => (send(Command::CloseSources), false),
+            (Reaction::Changed(field), Some(SignInState::SignedIn)) if field == forms::IMPORT => (
+                send(Command::ChooseImportPlayer(
+                    forms::import_player(&self.state, &form.input).cloned(),
+                )),
+                true,
+            ),
             _ => (Vec::new(), true),
         };
         if keep {

@@ -9,7 +9,7 @@ use super::popup::{Popup, SourcesPopup};
 /// The tick list of lists to sync.
 const LISTS: &str = "lists";
 /// The player to import from.
-const IMPORT: &str = "import";
+pub(super) const IMPORT: &str = "import";
 /// The folders of that player to import.
 const FOLDERS: &str = "folders";
 /// The id of "None" in the import dropdown.
@@ -23,23 +23,8 @@ fn mounted(state: &State) -> impl Iterator<Item = &Device> {
         .filter(|player| player.not_mounted.is_none())
 }
 
-/// The top-level folders of a player, without the dot names.
-fn folders_of(player: &Device) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(&player.mount_point) else {
-        return Vec::new();
-    };
-    let mut folders: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
-        .collect();
-    folders.sort();
-    folders
-}
-
 /// The player the import dropdown has chosen.
-fn import_player<'a>(state: &'a State, input: &Input) -> Option<&'a Device> {
+pub(super) fn import_player<'a>(state: &'a State, input: &Input) -> Option<&'a Device> {
     let chosen = input.chosen(IMPORT).filter(|id| *id != NO_IMPORT)?;
     mounted(state).find(|player| player.id() == chosen)
 }
@@ -78,6 +63,9 @@ pub(super) fn sources(state: &State, input: &Input) -> Description {
             .may_continue(false);
     };
     match form.sign_in {
+        SignInState::Checking => Description::new("Sources")
+            .busy("Checking your sign-in")
+            .may_continue(false),
         SignInState::NeedsBrowser => {
             Description::new("Sign in").notes(vec!["Sync opens your browser to sign in".to_owned()])
         }
@@ -103,10 +91,11 @@ pub(super) fn sources(state: &State, input: &Input) -> Description {
                 .field(Field::dropdown(IMPORT, "Import from").options(players))
                 .primary("Start");
             match import_player(state, input) {
-                Some(player) => {
-                    let folders = folders_of(player)
-                        .into_iter()
-                        .map(|name| Choice::new(name.clone(), name))
+                Some(_) => {
+                    let folders = form
+                        .folders
+                        .iter()
+                        .map(|name| Choice::new(name.clone(), name.clone()))
                         .collect();
                     description.field(
                         Field::ticks(FOLDERS, "Folders")

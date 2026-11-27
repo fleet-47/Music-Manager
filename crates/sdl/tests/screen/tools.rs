@@ -7,7 +7,11 @@ use crate::support::{app_with, draw, press, shows};
 
 fn with(missing: Vec<Tool>, install: Option<InstallOutcome>) -> State {
     State {
-        tools: ToolsStatus { missing, install },
+        tools: ToolsStatus {
+            missing,
+            install,
+            installing: false,
+        },
         ..State::default()
     }
 }

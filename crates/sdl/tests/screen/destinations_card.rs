@@ -1,5 +1,8 @@
+use std::path::PathBuf;
+
 use sdl_core::{
-    Destination, DestinationId, DestinationKind, DestinationLine, DestinationsCard, Format, State,
+    Destination, DestinationId, DestinationKind, DestinationLine, DestinationsCard, Device, Format,
+    State,
 };
 
 use crate::Test;
@@ -21,7 +24,11 @@ fn line(
             name: name.to_owned(),
         },
         plugged_in,
-        format,
+        choice: sdl_core::DestinationChoice {
+            format,
+            ..sdl_core::DestinationChoice::default()
+        },
+        other_library: None,
         songs_in_selection: 2_053,
         songs_there: 0,
         free_bytes: None,
@@ -90,6 +97,60 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
     assert!(
         folder.contains("▸ Music-converted M4A") && folder.contains("2,053"),
         "{folder}"
+    );
+    Ok(())
+}
+
+fn player(name: &str, not_mounted: Option<&str>, disk_image: bool) -> Device {
+    Device {
+        name: name.to_owned(),
+        mount_point: PathBuf::from(format!("/Volumes/{name}")),
+        volume_uuid: Some(format!("U-{name}")),
+        free_bytes: 16_000_000_000,
+        size_bytes: Some(64_000_000_000),
+        disk_image,
+        not_mounted: not_mounted.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_player_is_labelled_from_the_players_in_the_state_and_the_meter_is_drawn_from_its_size_and_free_space()
+-> Test {
+    let snowsky = player("SNOWSKY", None, false);
+    let walkman = player("Walkman", Some("disk4s2"), false);
+    let image = player("Image", None, true);
+    // Each destination is named by its volume name alone.
+    assert_eq!(Destination::player(&walkman).name, "Walkman");
+    let on = |device: &Device, plugged_in: bool| DestinationLine {
+        destination: Destination::player(device),
+        ..line(DestinationKind::Player, "x", plugged_in, None)
+    };
+    let state = State {
+        players: vec![snowsky.clone(), walkman.clone(), image.clone()].into(),
+        destinations: DestinationsCard {
+            lines: vec![
+                DestinationLine {
+                    free_bytes: Some(16_000_000_000),
+                    size_bytes: Some(64_000_000_000),
+                    ..on(&snowsky, true)
+                },
+                on(&walkman, false),
+                on(&image, true),
+            ]
+            .into(),
+            ..DestinationsCard::default()
+        },
+        ..State::default()
+    };
+    let lines = draw(&mut app_with(140, 20, state))?;
+    assert!(shows(&lines, "● SNOWSKY As is"), "{lines:#?}");
+    assert!(shows(&lines, "○ Walkman (not mounted) As is"), "{lines:#?}");
+    assert!(shows(&lines, "● Image (disk image) As is"), "{lines:#?}");
+    // The chosen player's meter: 48 of 64 GB used, nine of twelve cells filled, 16 GB free.
+    let meter = row_of(&lines, "16.0 GB free").and_then(|at| lines.get(at));
+    assert!(
+        meter.is_some_and(|row| row.contains("▰▰▰▰▰▰▰▰▰▱▱▱")),
+        "{lines:#?}"
     );
     Ok(())
 }

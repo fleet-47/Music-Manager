@@ -3,7 +3,7 @@ use sdl::app::Cmd;
 use sdl_core::{Command, LibraryId, LibrarySummary, State};
 
 use crate::Test;
-use crate::support::{app_with, draw, press, shows};
+use crate::support::{app_with, draw, press, row_of, shows};
 
 fn state() -> State {
     State {
@@ -13,11 +13,13 @@ fn state() -> State {
                 id: LibraryId::Own,
                 name: "Me".to_owned(),
                 songs: 2_053,
+                reachable: true,
             },
             LibrarySummary {
                 id: LibraryId::Other("Sam".to_owned()),
                 name: "Sam".to_owned(),
                 songs: 120,
+                reachable: true,
             },
         ]
         .into(),
@@ -83,5 +85,51 @@ fn the_library_chooser_lists_libraries_sends_the_choice_and_refuses_a_name_in_us
     let _ = press(&mut app, KeyCode::Char('l'));
     assert_eq!(press(&mut app, KeyCode::Esc), Vec::new());
     assert!(!shows(&draw(&mut app)?, "New library…"));
+    Ok(())
+}
+
+#[test]
+fn the_chooser_marks_a_library_whose_folder_was_not_found_and_ignores_letter_case_in_a_new_name()
+-> Test {
+    let mut state = state();
+    state.libraries = vec![
+        LibrarySummary {
+            id: LibraryId::Own,
+            name: "Me".to_owned(),
+            songs: 2_053,
+            reachable: true,
+        },
+        LibrarySummary {
+            id: LibraryId::Other("Émile".to_owned()),
+            name: "Émile".to_owned(),
+            songs: 120,
+            reachable: false,
+        },
+    ]
+    .into();
+    let mut app = app_with(120, 30, state);
+    let _ = press(&mut app, KeyCode::Char('l'));
+    let lines = draw(&mut app)?;
+    let row = |name: &str| row_of(&lines, name).and_then(|at| lines.get(at));
+    assert!(
+        row("Émile")
+            .is_some_and(|row| row.contains("120 songs") && row.contains("folder not found")),
+        "{lines:#?}"
+    );
+    assert!(
+        row("(•) Me").is_some_and(|row| row.contains("2,053 songs") && !row.contains("not found")),
+        "{lines:#?}"
+    );
+    // A name the state has is refused whatever its letter case, also beyond ASCII.
+    let _ = press(&mut app, KeyCode::Down);
+    let _ = press(&mut app, KeyCode::Down);
+    let _ = press(&mut app, KeyCode::Tab);
+    typed(&mut app, "ÉMILE");
+    let lines = draw(&mut app)?;
+    assert!(
+        shows(&lines, "A library named ÉMILE already exists"),
+        "{lines:#?}"
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), Vec::new());
     Ok(())
 }

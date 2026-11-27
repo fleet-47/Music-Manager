@@ -14,6 +14,7 @@ fn snowsky() -> Device {
         mount_point: PathBuf::from("/Volumes/SNOWSKY"),
         volume_uuid: Some("U-1".to_owned()),
         free_bytes: 1,
+        size_bytes: None,
         disk_image: false,
         not_mounted: None,
     }

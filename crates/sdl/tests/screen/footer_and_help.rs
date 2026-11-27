@@ -12,6 +12,7 @@ fn player_state(running: bool) -> State {
         mount_point: PathBuf::from("/Volumes/SNOWSKY"),
         volume_uuid: Some("U-1".to_owned()),
         free_bytes: 1,
+        size_bytes: None,
         disk_image: false,
         not_mounted: None,
     };
@@ -21,7 +22,8 @@ fn player_state(running: bool) -> State {
             lines: vec![DestinationLine {
                 destination: Destination::player(&player),
                 plugged_in: true,
-                format: None,
+                choice: sdl_core::DestinationChoice::default(),
+                other_library: None,
                 songs_in_selection: 0,
                 songs_there: 0,
                 free_bytes: None,
@@ -63,6 +65,7 @@ fn the_footer_shows_the_keys_valid_now_and_help_lists_every_key_mouse_action_and
         tools: ToolsStatus {
             missing: vec![Tool::Deno],
             install: None,
+            installing: false,
         },
         ..State::default()
     };

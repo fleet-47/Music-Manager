@@ -7,12 +7,8 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Size;
-use sdl_core::{
-    Command, DestinationId, ErrorInfo, InstallOutcome, LibraryId, SourceId, State, Tool,
-};
+use sdl_core::{Command, DestinationId, ErrorInfo, InstallOutcome, Notice, SourceId, State, Tool};
 use sdl_form::HitMap;
-
-use crate::rate::Rate;
 
 mod destinations;
 mod forms;
@@ -118,8 +114,6 @@ pub struct Hits {
 /// What the app has asked for and not seen the end of.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Asked {
-    /// A tools install has not ended yet.
-    pub installing: bool,
     /// The eject offer the state still holds has been answered, so it is not asked again.
     pub eject_answered: bool,
 }
@@ -135,10 +129,6 @@ pub struct App {
     pub animations: bool,
     /// The time at the last message.
     pub now: Instant,
-    /// The rate of each card's songs finished, in card order.
-    pub rates: [Rate; 3],
-    /// What the rates were last counted for: the library, and the destination line.
-    observing: (LibraryId, Option<DestinationId>),
     /// Spinner step: advances once for each new song the genre stage takes in hand.
     pub spin: usize,
     /// Whether an effect is playing; written by the screen after each draw.
@@ -155,10 +145,8 @@ pub struct App {
     pub hits: Hits,
     /// What the app has asked for and not seen the end of.
     pub asked: Asked,
-    /// The identity of the player an eject was asked for, until it is gone.
-    pub ejecting: Option<String>,
-    /// How many notices the state held when the owner closed the oldest, while it may still hold it.
-    pub dismissed: Option<usize>,
+    /// The numbers of the notices the owner closed that the state may still hold.
+    pub dismissed: Vec<u64>,
 
     /// Set when the app should leave the loop.
     pub quit: bool,
@@ -173,8 +161,6 @@ impl App {
             size,
             animations,
             now: Instant::now(),
-            rates: [Rate::default(), Rate::default(), Rate::default()],
-            observing: (LibraryId::Own, None),
             spin: 0,
             animating: false,
             chosen: Card::Sources,
@@ -183,8 +169,7 @@ impl App {
             popups: Vec::new(),
             hits: Hits::default(),
             asked: Asked::default(),
-            ejecting: None,
-            dismissed: None,
+            dismissed: Vec::new(),
             quit: false,
         }
     }
@@ -201,18 +186,10 @@ impl App {
                 if state.library.in_hand != self.state.library.in_hand {
                     self.spin = self.spin.wrapping_add(1);
                 }
-                if state.tools != self.state.tools {
-                    self.asked.installing = false;
-                }
                 self.state = *state;
-                self.settle_eject();
-                if self
-                    .dismissed
-                    .is_some_and(|held| self.state.notices.len() < held)
-                {
-                    self.dismissed = None;
-                }
-                self.observe();
+                let held = &self.state.notices;
+                self.dismissed
+                    .retain(|id| held.iter().any(|notice| notice.id == *id));
                 self.sync_popups()
             }
             Msg::Key(key) => self.on_key(key),
@@ -225,32 +202,6 @@ impl App {
         };
         commands.extend(self.tick());
         commands
-    }
-
-    /// Fold the songs finished that the state shows into each card's rate.
-    fn observe(&mut self) {
-        let sources = self.state.sources.counts.downloaded;
-        let library = self.state.library.genres.has;
-        let line = self
-            .destination_index()
-            .and_then(|at| self.state.destinations.lines.get(at));
-        let destination = line.map_or(0, |line| line.songs_there);
-        let now_on = (
-            self.state.chosen.clone(),
-            line.map(|line| line.destination.id.clone()),
-        );
-        // A count that belongs to another library or line is not songs finished.
-        if now_on.0 != self.observing.0 {
-            self.rates.iter_mut().for_each(Rate::reset);
-        } else if now_on.1 != self.observing.1
-            && let Some(rate) = self.rates.get_mut(2)
-        {
-            rate.reset();
-        }
-        self.observing = now_on;
-        for (rate, finished) in self.rates.iter_mut().zip([sources, library, destination]) {
-            rate.observe(self.now, finished);
-        }
     }
 
     /// The line of the Destinations card the keyboard is on: the one it moved to, else at start
@@ -315,37 +266,28 @@ impl App {
         if self.state.destinations.sync_out_running {
             running.push("a sync out");
         }
-        if self.ejecting.is_some() {
+        if self.state.ejecting {
             running.push("an eject");
         }
-        if self.asked.installing {
+        if self.state.tools.installing {
             running.push("a tools install");
         }
         running
     }
 
-    /// An eject ends when the player is gone, or something went wrong.
-    fn settle_eject(&mut self) {
-        let Some(id) = &self.ejecting else {
-            return;
-        };
-        let there = self
-            .state
-            .players
-            .iter()
-            .any(|player| player.id() == id && player.not_mounted.is_none());
-        if !there || !self.state.notices.is_empty() {
-            self.ejecting = None;
-        }
-    }
-
-    /// The notice shown now: the oldest the state holds, unless the owner has closed it.
+    /// The notice shown now: the oldest the state holds that the owner has not closed.
     #[must_use]
-    pub fn notice(&self) -> Option<&ErrorInfo> {
+    pub fn shown_notice(&self) -> Option<&Notice> {
         self.state
             .notices
-            .first()
-            .filter(|_| self.dismissed.is_none())
+            .iter()
+            .find(|notice| !self.dismissed.contains(&notice.id))
+    }
+
+    /// What the notice shown now says.
+    #[must_use]
+    pub fn notice(&self) -> Option<&ErrorInfo> {
+        self.shown_notice().map(|notice| &notice.info)
     }
 
     /// The popup on top.

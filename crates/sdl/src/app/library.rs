@@ -21,10 +21,14 @@ pub(super) fn describe(state: &State, input: &Input) -> Description {
         .iter()
         .enumerate()
         .map(|(at, library)| {
-            Choice::new(at.to_string(), library.name.clone()).with_detail(format!(
-                "{} songs",
-                sdl_core::words::thousands(usize::try_from(library.songs).unwrap_or(usize::MAX))
-            ))
+            let songs =
+                sdl_core::words::thousands(usize::try_from(library.songs).unwrap_or(usize::MAX));
+            let detail = if library.reachable {
+                format!("{songs} songs")
+            } else {
+                format!("{songs} songs · folder not found")
+            };
+            Choice::new(at.to_string(), library.name.clone()).with_detail(detail)
         })
         .collect();
     options.push(Choice::new(NEW, "New library…"));
@@ -33,10 +37,11 @@ pub(super) fn describe(state: &State, input: &Input) -> Description {
         .primary("Choose");
     if input.chosen(LIBRARY) == Some(NEW) {
         let typed = input.text(NAME).trim();
+        let lowered = typed.to_lowercase();
         let taken = state
             .libraries
             .iter()
-            .any(|library| library.name.eq_ignore_ascii_case(typed));
+            .any(|library| library.name.to_lowercase() == lowered);
         let mut field = Field::text(NAME, "Name");
         if taken {
             field = field.message(format!(

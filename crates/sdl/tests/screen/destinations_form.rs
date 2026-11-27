@@ -17,6 +17,7 @@ fn device(name: &str, not_mounted: Option<&str>) -> Device {
         mount_point: PathBuf::from(format!("/Volumes/{name}")),
         volume_uuid: Some(format!("U-{name}")),
         free_bytes: 22_800_000_000,
+        size_bytes: None,
         disk_image: false,
         not_mounted: not_mounted.map(str::to_owned),
     }
@@ -26,7 +27,11 @@ fn line(destination: Destination, plugged_in: bool, format: Option<Format>) -> D
     DestinationLine {
         destination,
         plugged_in,
-        format,
+        choice: sdl_core::DestinationChoice {
+            format,
+            ..sdl_core::DestinationChoice::default()
+        },
+        other_library: None,
         songs_in_selection: 2_053,
         songs_there: 1_792,
         free_bytes: None,
@@ -187,5 +192,54 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
             vec![Cmd::Send(Command::CloseDestinations)]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_form_opens_with_the_lines_remembered_choices_and_says_when_another_library_will_be_merged()
+-> Test {
+    let snowsky = device("SNOWSKY", None);
+    let remembered = DestinationChoice {
+        what: Selection {
+            whole_library: false,
+            playlists: vec!["Gym".to_owned()],
+        },
+        format: Some(Format::M4a),
+        quality: Quality::Small,
+        keep_cover: false,
+    };
+    let mut remembering = state(Some(PlanStatus::Working), true);
+    remembering.destinations.lines = vec![DestinationLine {
+        choice: remembered.clone(),
+        other_library: Some("Sam".to_owned()),
+        ..line(Destination::player(&snowsky), true, None)
+    }]
+    .into();
+    let mut app = app_with(120, 50, state(None, false));
+    let mut closed = remembering.clone();
+    closed.destinations_form = None;
+    let _ = arrive(&mut app, closed);
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Enter);
+    // What is on show, and so what Start syncs, is the remembered choice, not the whole library.
+    assert_eq!(
+        arrive(&mut app, remembering),
+        vec![Cmd::Send(Command::ShowDestination(DestinationAnswer {
+            destination: Destination::player(&snowsky),
+            choice: remembered,
+        }))]
+    );
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "will be merged"), "{lines:#?}");
+    assert!(shows(&lines, "Sam"), "{lines:#?}");
+
+    // A line that names no other library has no such note.
+    let mut app = app_with(120, 50, state(None, false));
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Enter);
+    let _ = arrive(&mut app, state(Some(PlanStatus::Working), true));
+    assert!(!shows(&draw(&mut app)?, "will be merged"));
     Ok(())
 }

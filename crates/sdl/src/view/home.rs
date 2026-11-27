@@ -8,10 +8,10 @@ use ratatui::widgets::Paragraph;
 use super::bar;
 use super::card::{self, CardSpec, Count, LineSpec};
 use ratatui::text::{Line, Span, Text};
-use sdl_core::{DestinationKind, DestinationLine, Format, WantedSong};
+use sdl_core::{DestinationKind, DestinationLine, Finished, Format, WantedSong};
 
 use crate::app::{App, Card, Hits, MainTarget};
-use crate::rate::{self, Rate};
+use crate::rate;
 use crate::theme::Theme;
 
 /// The mark between two stages when the cards sit side by side.
@@ -81,8 +81,8 @@ fn sources_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         ],
         mark: (counts.held > 0)
             .then(|| Line::styled(format!("⚑ {}", card::num(counts.held)), theme.attention())),
-        rate: rate_text(app, Card::Sources, counts.queued),
-        graph: graph_of(app, Card::Sources, width),
+        rate: rate_text(&app.state.sources.finished, counts.queued),
+        graph: graph_of(&app.state.sources.finished, width),
         hand: sources_hand(app, theme),
         lines: source_lines(app, theme),
         keys: vec![
@@ -136,8 +136,8 @@ fn library_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
                 theme.running(),
             )
         }),
-        rate: rate_text(app, Card::Library, genres.waiting),
-        graph: graph_of(app, Card::Library, width),
+        rate: rate_text(&app.state.library.finished, genres.waiting),
+        graph: graph_of(&app.state.library.finished, width),
         hand: library
             .in_hand
             .as_ref()
@@ -184,8 +184,8 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
                 glyph_style,
                 name: format!(
                     "{} {}",
-                    line.destination.name,
-                    Format::device_label(line.format)
+                    player_label(app, line),
+                    Format::device_label(line.choice.format)
                 ),
                 total: card::num(line.songs_there),
                 parts: vec![(line.songs_there, theme.done())],
@@ -215,8 +215,8 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
                 style: theme.secondary(),
             },
         ],
-        rate: rate_text(app, Card::Destinations, to_copy),
-        graph: graph_of(app, Card::Destinations, width),
+        rate: rate_text(&app.state.destinations.finished, to_copy),
+        graph: graph_of(&app.state.destinations.finished, width),
         mark: destinations_mark(app, theme),
         hand: hand.map(Text::from),
         lines,
@@ -224,22 +224,15 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
     }
 }
 
-/// The index of `card` among the cards, for its rate.
-fn rate_of(app: &App, card: Card) -> &Rate {
-    let at = CARDS.iter().position(|each| *each == card).unwrap_or(0);
-    app.rates.get(at).unwrap_or(&app.rates[0])
-}
-
-/// `17/min ◷ 3 m` for the card, when songs have finished lately.
-fn rate_text(app: &App, card: Card, to_do: u64) -> Option<String> {
-    let rate = rate_of(app, card);
-    rate.per_minute(app.now)
-        .map(|per_minute| rate::words(per_minute, rate.time_left(app.now, to_do)))
+/// `17/min ◷ 3 m` for a card's finished counts, when songs have finished lately.
+fn rate_text(finished: &Finished, to_do: u64) -> Option<String> {
+    rate::per_minute(finished)
+        .map(|per_minute| rate::words(per_minute, rate::time_left(finished, to_do)))
 }
 
 /// Songs finished per minute over as many minutes as the card has columns.
-fn graph_of(app: &App, card: Card, width: u16) -> Vec<u64> {
-    rate_of(app, card).graph(app.now, usize::from(width))
+fn graph_of(finished: &Finished, width: u16) -> Vec<u64> {
+    rate::graph(finished, usize::from(width))
 }
 
 /// `♪ title · artist`.
@@ -301,6 +294,18 @@ fn destinations_mark(app: &App, theme: Theme) -> Option<Line<'static>> {
         ));
     }
     (!spans.is_empty()).then(|| Line::from(spans))
+}
+
+/// A destination's name as the line shows it: a player listed in the state is worded from it
+/// (not mounted, disk image); anything else is its stored name.
+fn player_label(app: &App, line: &DestinationLine) -> String {
+    app.state
+        .players
+        .iter()
+        .find(|player| {
+            line.destination.kind == DestinationKind::Player && player.id() == line.destination.id.0
+        })
+        .map_or_else(|| line.destination.name.clone(), sdl_core::Device::label)
 }
 
 /// A player's storage meter and free space, as far as they are known.

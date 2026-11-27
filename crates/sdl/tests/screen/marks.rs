@@ -32,7 +32,8 @@ fn player(name: &str) -> DestinationLine {
             name: name.to_owned(),
         },
         plugged_in: true,
-        format: None,
+        choice: sdl_core::DestinationChoice::default(),
+        other_library: None,
         songs_in_selection: 0,
         songs_there: 0,
         free_bytes: None,
@@ -66,6 +67,7 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
             lines: vec![player("SNOWSKY")].into(),
             waiting_for_genre: 49,
             sync_out_running: false,
+            finished: sdl_core::Finished::default(),
         },
         ..State::default()
     };

@@ -21,6 +21,7 @@ fn with_player(paused: bool) -> State {
         mount_point: PathBuf::from("/Volumes/SNOWSKY"),
         volume_uuid: Some("U-1".to_owned()),
         free_bytes: 1,
+        size_bytes: None,
         disk_image: false,
         not_mounted: None,
     };
@@ -35,7 +36,8 @@ fn with_player(paused: bool) -> State {
                 DestinationLine {
                     destination: Destination::player(&player),
                     plugged_in: true,
-                    format: None,
+                    choice: sdl_core::DestinationChoice::default(),
+                    other_library: None,
                     songs_in_selection: 0,
                     songs_there: 0,
                     free_bytes: None,
@@ -46,7 +48,8 @@ fn with_player(paused: bool) -> State {
                 DestinationLine {
                     destination: Destination::folder(Path::new("/Users/x/Out")),
                     plugged_in: false,
-                    format: None,
+                    choice: sdl_core::DestinationChoice::default(),
+                    other_library: None,
                     songs_in_selection: 0,
                     songs_there: 0,
                     free_bytes: None,

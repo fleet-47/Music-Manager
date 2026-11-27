@@ -167,6 +167,21 @@ pub(super) fn describe(state: &State, input: &Input) -> Description {
         notes.push("A Disc shows a changed playlist as a numbered copy.".to_owned());
         notes.push("Every sync ends with a clean-up that empties the player's Trash.".to_owned());
     }
+    let other_library = input
+        .chosen(DESTINATION)
+        .and_then(|id| {
+            state
+                .destinations
+                .lines
+                .iter()
+                .find(|line| line.destination.id.0 == id)
+        })
+        .and_then(|line| line.other_library.as_deref());
+    if let Some(other) = other_library {
+        notes.push(format!(
+            "Last synced from the library {other}: the two will be merged there."
+        ));
+    }
     let mut what = vec![Choice::new(WHOLE, "Whole library")];
     what.extend(
         form.playlists
@@ -226,25 +241,34 @@ pub(super) fn describe(state: &State, input: &Input) -> Description {
 }
 
 impl DestinationsPopup {
-    /// A form for the destination line the keyboard is on, with what it remembers: its format
-    /// and the whole library.
+    /// A form for the destination line the keyboard is on, with what the line remembers (F10):
+    /// what, format, quality and cover; a destination never set up has the default choice.
     pub(super) fn new(state: &State, line: Option<usize>) -> Self {
         let mut input = Input::new();
         let line = line.and_then(|at| state.destinations.lines.get(at));
+        let choice = line.map(|line| line.choice.clone()).unwrap_or_default();
         if let Some(line) = line {
             input.set_chosen(DESTINATION, &line.destination.id.0);
-            let format = FORMATS
-                .iter()
-                .zip(Format::DEVICE)
-                .find(|(_, each)| *each == line.format)
-                .map_or(FORMATS[0], |(id, _)| id);
-            input.set_chosen(FORMAT, format);
-        } else {
-            input.set_chosen(FORMAT, FORMATS[0]);
         }
-        input.set_ticked(WHAT, &[WHOLE]);
-        input.set_chosen(QUALITY, QUALITIES[0]);
-        input.set_flag(COVER, true);
+        let format = FORMATS
+            .iter()
+            .zip(Format::DEVICE)
+            .find(|(_, each)| *each == choice.format)
+            .map_or(FORMATS[0], |(id, _)| id);
+        input.set_chosen(FORMAT, format);
+        let mut what: Vec<&str> = Vec::new();
+        if choice.what.whole_library {
+            what.push(WHOLE);
+        }
+        what.extend(choice.what.playlists.iter().map(String::as_str));
+        input.set_ticked(WHAT, &what);
+        let quality = QUALITIES
+            .iter()
+            .zip(Quality::ALL)
+            .find(|(_, each)| *each == choice.quality)
+            .map_or(QUALITIES[0], |(id, _)| id);
+        input.set_chosen(QUALITY, quality);
+        input.set_flag(COVER, choice.keep_cover);
         Self {
             input,
             seen: false,

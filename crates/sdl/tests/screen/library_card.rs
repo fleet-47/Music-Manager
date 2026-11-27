@@ -12,6 +12,7 @@ fn the_library_card_is_named_after_the_chosen_library_and_shows_its_songs_and_ge
             id: LibraryId::Own,
             name: "Me".to_owned(),
             songs: 2_053,
+            reachable: true,
         }]
         .into(),
         library: LibraryCard {
@@ -21,6 +22,7 @@ fn the_library_card_is_named_after_the_chosen_library_and_shows_its_songs_and_ge
                 none_found: 46,
             },
             in_hand: None,
+            finished: sdl_core::Finished::default(),
         },
         ..State::default()
     };
