@@ -8,6 +8,9 @@ publish.workspace = true
 [dependencies]
 sdl-core.workspace = true
 sdl-form.workspace = true
+sdl-tasks.workspace = true
+sdl-store.workspace = true
+sdl-devices.workspace = true
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 crossterm = { workspace = true, features = ["event-stream", "bracketed-paste"] }
 catppuccin.workspace = true
