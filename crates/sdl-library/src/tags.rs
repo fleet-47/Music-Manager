@@ -1,7 +1,7 @@
 //! Tags (F6): one `lofty` write of the song's own tags and ID to the temp file before it lands,
 //! and reading what reconcile needs from a file.
 
-use std::io::Cursor;
+use std::io::{Cursor, Seek as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, tag::VorbisComments};
 use lofty::picture::{Picture, PictureType};
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
-use sdl_core::{Library, Place, SongId, WantedSong};
+use sdl_core::{SongId, WantedSong};
 
 use crate::LibraryError;
 
@@ -90,6 +90,61 @@ pub async fn tag(file: &Path, song: &WantedSong, id: &SongId) -> Result<Cover, L
     Ok(cover)
 }
 
+/// Add the song's ID to `file` and change nothing else: the file's own tag is edited where it
+/// is, so every other tag, the cover and the audio stay as they were (F3's route *this file*).
+///
+/// # Errors
+/// [`LibraryError::Tag`] when the file cannot be read or written, or is not an Opus, M4A or MP3
+/// file.
+pub fn add_id(file: &Path, id: &SongId) -> Result<(), LibraryError> {
+    let tag_err = |message: String| LibraryError::Tag {
+        path: file.to_path_buf(),
+        message,
+    };
+    let file_type = lofty::read_from_path(file)
+        .map_err(|e| tag_err(e.to_string()))?
+        .file_type();
+    let mut handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
+        .map_err(|e| tag_err(e.to_string()))?;
+    let options = ParseOptions::new();
+    match file_type {
+        FileType::Opus => {
+            let mut comments = OpusFile::read_from(&mut handle, options)
+                .map_err(|e| tag_err(e.to_string()))?
+                .vorbis_comments()
+                .clone();
+            comments.insert(SONG_ID_KEY.to_owned(), id.0.clone());
+            handle.rewind().map_err(|e| tag_err(e.to_string()))?;
+            comments.save_to(&mut handle, WriteOptions::default())
+        }
+        FileType::Mp4 => {
+            let mut ilst = Mp4File::read_from(&mut handle, options)
+                .map_err(|e| tag_err(e.to_string()))?
+                .ilst()
+                .cloned()
+                .unwrap_or_default();
+            ilst.insert(Atom::new(itunes_ident(), AtomData::UTF8(id.0.clone())));
+            handle.rewind().map_err(|e| tag_err(e.to_string()))?;
+            ilst.save_to(&mut handle, WriteOptions::default())
+        }
+        FileType::Mpeg => {
+            let mut id3 = MpegFile::read_from(&mut handle, options)
+                .map_err(|e| tag_err(e.to_string()))?
+                .id3v2()
+                .cloned()
+                .unwrap_or_default();
+            id3.insert_user_text(SONG_ID_KEY.to_owned(), id.0.clone());
+            handle.rewind().map_err(|e| tag_err(e.to_string()))?;
+            id3.save_to(&mut handle, WriteOptions::default())
+        }
+        other => return Err(tag_err(format!("{other:?} files cannot carry the song ID"))),
+    }
+    .map_err(|e| tag_err(e.to_string()))
+}
+
 /// What a file says about its song (F6).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FileTags {
@@ -103,9 +158,22 @@ pub struct FileTags {
     pub album: Option<String>,
     /// Whether the file has a genre.
     pub has_genre: bool,
+    /// Album artist.
+    pub album_artist: Option<String>,
+    /// Track number on its disc.
+    pub track_number: Option<u32>,
+    /// Disc number.
+    pub disc_number: Option<u32>,
+    /// Release date as the file states it.
+    pub date: Option<String>,
+    /// ISRC.
+    pub isrc: Option<String>,
+    /// Length of the audio.
+    pub duration: Option<Duration>,
 }
 
-/// Read a file's song ID, title, artists, album and whether it has a genre.
+/// Read a file's song ID, title, artists, album, album artist, track and disc numbers, date, ISRC,
+/// duration and whether it has a genre. A field the file lacks is `None` (artists: empty).
 ///
 /// # Errors
 /// The file cannot be read.
@@ -116,14 +184,23 @@ pub fn read(file: &Path) -> Result<FileTags, LibraryError> {
     };
     let tagged = lofty::read_from_path(file).map_err(|e| tag_err(e.to_string()))?;
     let song_id = native_song_id(file, tagged.file_type()).map_err(tag_err)?;
+    let duration = Some(tagged.properties().duration());
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
         return Ok(FileTags {
             song_id,
+            duration,
             ..FileTags::default()
         });
     };
+    let text = |key| tag.get_string(key).map(str::to_owned);
     Ok(FileTags {
         song_id,
+        duration,
+        album_artist: text(ItemKey::AlbumArtist),
+        track_number: tag.track(),
+        disc_number: tag.disk(),
+        date: text(ItemKey::RecordingDate),
+        isrc: text(ItemKey::Isrc),
         title: tag.title().map(std::borrow::Cow::into_owned),
         artists: tag
             .get_strings(ItemKey::TrackArtist)
@@ -235,49 +312,10 @@ fn fill_tag(tag: &mut Tag, song: &WantedSong) {
     }
 }
 
-/// Where a file that carries tags belongs in `library` (F10, F12, From device):
-/// album artist (else first artist), album (else `Singles`) and title from its tags, by
-/// [`Place::new`], with the file's stem as the ID fallback. `None` when the file has no title or
-/// no artist tag; the caller then files it under `Unsorted` (F10).
-///
-/// # Errors
-/// [`LibraryError::Tag`] when the file cannot be read.
-pub fn place_from_tags(file: &Path, library: &Library) -> Result<Option<Place>, LibraryError> {
-    let tagged = lofty::read_from_path(file).map_err(|e| LibraryError::Tag {
-        path: file.to_path_buf(),
-        message: e.to_string(),
-    })?;
-    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
-        return Ok(None);
-    };
-    let text = |key| {
-        tag.get_strings(key)
-            .map(str::trim)
-            .find(|value| !value.is_empty())
-    };
-    let Some(title) = text(ItemKey::TrackTitle) else {
-        return Ok(None);
-    };
-    let Some(artist) = text(ItemKey::AlbumArtist).or_else(|| text(ItemKey::TrackArtist)) else {
-        return Ok(None);
-    };
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(Some(Place::new(
-        library,
-        artist,
-        text(ItemKey::AlbumTitle),
-        title,
-        &stem,
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{TestResult, lib, make_audio, make_cover, make_song, serve_once};
+    use crate::testkit::{TestResult, make_audio, make_cover, make_song, serve_once};
     use sdl_core::SongSource;
 
     fn wanted(source: SongSource) -> WantedSong {
@@ -308,7 +346,6 @@ mod tests {
         wanted(SongSource::Link {
             item_url: "https://music.youtube.com/watch?v=abc".into(),
             video_id: "abc".into(),
-            direct: true,
         })
     }
 
@@ -346,31 +383,21 @@ mod tests {
             make_audio(&file, 1)?;
             let id = SongId("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10".into());
             tag(&file, &spotify(), &id).await?;
-            assert_eq!(
-                read(&file)?,
-                FileTags {
-                    song_id: Some(id),
-                    title: Some("Blue in Green".into()),
-                    artists: vec!["Miles Davis".into(), "Bill Evans".into()],
-                    album: Some("Kind of Blue".into()),
-                    has_genre: false,
-                },
-                "{ext}"
-            );
+            let file_tags = read(&file)?;
+            assert_eq!(file_tags.song_id, Some(id), "{ext}");
+            assert_eq!(file_tags.title.as_deref(), Some("Blue in Green"), "{ext}");
+            assert_eq!(file_tags.artists, ["Miles Davis", "Bill Evans"], "{ext}");
+            assert_eq!(file_tags.album.as_deref(), Some("Kind of Blue"), "{ext}");
+            assert!(!file_tags.has_genre, "{ext}");
             // A file `sdl` did not tag has no ID; this one has a genre.
             let other = dir.path().join(format!("other.{ext}"));
             make_song(&other, 1, "Else")?;
-            assert_eq!(
-                read(&other)?,
-                FileTags {
-                    song_id: None,
-                    title: Some("Else".into()),
-                    artists: vec!["The Artist".into()],
-                    album: Some("The Album".into()),
-                    has_genre: true,
-                },
-                "{ext}"
-            );
+            let other_tags = read(&other)?;
+            assert_eq!(other_tags.song_id, None, "{ext}");
+            assert_eq!(other_tags.title.as_deref(), Some("Else"), "{ext}");
+            assert_eq!(other_tags.artists, ["The Artist"], "{ext}");
+            assert_eq!(other_tags.album.as_deref(), Some("The Album"), "{ext}");
+            assert!(other_tags.has_genre, "{ext}");
         }
         Ok(())
     }
@@ -496,41 +523,88 @@ mod tests {
     }
 
     #[test]
-    fn a_tagged_file_belongs_at_album_artist_album_title() -> TestResult {
+    fn adding_the_id_alone_keeps_every_other_tag_the_cover_and_the_audio() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().join("lib");
-        let file = dir.path().join("x.opus");
-        make_audio(&file, 1)?;
-        let mut song = link();
-        song.album_artist = None;
-        let tagged = lofty::read_from_path(&file)?;
-        let mut tag = Tag::new(tagged.primary_tag_type());
-        fill_tag(&mut tag, &song);
-        tag.save_to_path(&file, WriteOptions::default())?;
-        let place = place_from_tags(&file, &lib(&root))?.ok_or("no place")?;
-        // No album artist tag: the first artist.
-        assert_eq!(place, Place::of(&lib(&root), &song));
-        assert_eq!(
-            place.path(sdl_core::Format::Opus),
-            root.join("Miles Davis/Kind of Blue/Blue in Green.opus")
-        );
+        let cover = make_cover(&dir.path().join("c.png"))?;
+        for name in ["a.opus", "a.m4a", "a.mp3"] {
+            let file = dir.path().join(name);
+            make_song(&file, 1, "Blue in Green")?;
+            let mut tag = read_tag(&file)?;
+            let mut picture = Picture::from_reader(&mut Cursor::new(cover.clone()))?;
+            picture.set_pic_type(PictureType::CoverFront);
+            tag.push_picture(picture);
+            tag.save_to_path(&file, WriteOptions::default())?;
+            let before = crate::testkit::probe(&file)?;
+            let id = SongId("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10".into());
+            add_id(&file, &id)?;
+            assert_eq!(read(&file)?.song_id, Some(id), "{name}");
+            let mut after = crate::testkit::probe(&file)?;
+            let written = after.remove("tag:sdl_id");
+            assert_eq!(
+                written.as_deref(),
+                Some("0b9e6c1e-5d0a-4c53-9a53-3a1f2e7d4c10"),
+                "{name}"
+            );
+            for key in [
+                "codec_name",
+                "sample_rate",
+                "channels",
+                "tag:title",
+                "tag:artist",
+                "tag:album",
+                "tag:genre",
+            ] {
+                assert_eq!(after.get(key), before.get(key), "{name} {key}");
+            }
+            let tag = read_tag(&file)?;
+            assert_eq!(tag.track(), Some(3), "{name}");
+            assert_eq!(tag.track_total(), Some(12), "{name}");
+            assert_eq!(tag.pictures().len(), 1, "{name}");
+            assert_eq!(tag.pictures()[0].data(), cover.as_slice(), "{name}");
+        }
         Ok(())
     }
 
     #[test]
-    fn a_file_without_title_or_artist_has_no_place() -> TestResult {
+    fn reading_a_file_for_import_gives_everything_a_wanted_song_takes() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("i.opus");
+        make_song(&file, 2, "Blue in Green")?;
+        let mut tag = read_tag(&file)?;
+        tag.set_disk(2);
+        tag.insert_text(ItemKey::RecordingDate, "1959-08-17".to_owned());
+        tag.insert_text(ItemKey::Isrc, "USSM15900001".to_owned());
+        tag.save_to_path(&file, WriteOptions::default())?;
+        let read = read(&file)?;
+        assert_eq!(read.title.as_deref(), Some("Blue in Green"));
+        assert_eq!(read.artists, ["The Artist"]);
+        assert_eq!(read.album.as_deref(), Some("The Album"));
+        assert_eq!(read.album_artist.as_deref(), Some("The Album Artist"));
+        assert_eq!(read.track_number, Some(3));
+        assert_eq!(read.disc_number, Some(2));
+        assert_eq!(read.date.as_deref(), Some("1959-08-17"));
+        assert_eq!(read.isrc.as_deref(), Some("USSM15900001"));
+        let seconds = read.duration.ok_or("no duration")?.as_secs_f64();
+        assert!((1.9..=2.1).contains(&seconds), "{seconds}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_with_no_title_or_no_artist_says_so() -> TestResult {
         let dir = tempfile::tempdir()?;
         let bare = dir.path().join("bare.opus");
         make_audio(&bare, 1)?;
-        assert_eq!(place_from_tags(&bare, &lib(dir.path()))?, None);
+        let read_bare = read(&bare)?;
+        assert_eq!(read_bare.title, None);
+        assert_eq!(read_bare.artists, Vec::<String>::new());
         let half = dir.path().join("half.opus");
         make_audio(&half, 1)?;
         let mut tag = Tag::new(lofty::read_from_path(&half)?.primary_tag_type());
         tag.set_title("Only a title".to_owned());
         tag.save_to_path(&half, WriteOptions::default())?;
-        assert_eq!(place_from_tags(&half, &lib(dir.path()))?, None);
-        let missing = place_from_tags(&dir.path().join("gone.opus"), &lib(dir.path()));
-        assert!(matches!(missing, Err(LibraryError::Tag { .. })));
+        let read_half = read(&half)?;
+        assert_eq!(read_half.title.as_deref(), Some("Only a title"));
+        assert_eq!(read_half.artists, Vec::<String>::new());
         Ok(())
     }
 }

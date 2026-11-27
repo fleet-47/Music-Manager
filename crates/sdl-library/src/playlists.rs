@@ -58,4 +58,20 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn a_song_whose_place_came_from_a_real_path_is_listed_at_any_depth() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let library = lib(root.path());
+        let songs = [(
+            Place::at(&library, Path::new("Unsorted/Old/sub/x.mp3")),
+            Format::Mp3,
+        )];
+        write(root.path(), "Old.m3u8", "Old", &songs)?;
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("Old.m3u8"))?,
+            "#EXTM3U\n#PLAYLIST:Old\nUnsorted/Old/sub/x.mp3\n"
+        );
+        Ok(())
+    }
 }
