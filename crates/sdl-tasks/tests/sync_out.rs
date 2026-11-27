@@ -1,0 +1,210 @@
+//! A sync out run through the stage loop, to a folder and to a player (F10, F11).
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sdl_core::{
+    Destination, DestinationChoice, Device, DownloadOutcome, Entry, Format, Library, LibraryId,
+    Page, Place, Route, SongSource, Source, SourceId, SourceKind, Stage, WantedSong,
+};
+use sdl_devices::{SendSong, Target, plan};
+use sdl_store::{SongSelection, Store};
+use sdl_tasks::sync_out::{SyncOutArgs, run_sync};
+use tokio::sync::{Notify, watch};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn song(id: &str, title: &str) -> WantedSong {
+    WantedSong {
+        source: SongSource::Spotify {
+            track_id: id.to_owned(),
+        },
+        title: title.to_owned(),
+        artists: vec!["Band".to_owned()],
+        album: Some("Record".to_owned()),
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        date: None,
+        isrc: None,
+        duration: Some(Duration::from_secs(200)),
+        cover_url: None,
+    }
+}
+
+/// A library of two downloaded songs, with their files, in a store in memory.
+fn library_with_two_songs(root: &Path) -> Result<(Store, Library), Box<dyn std::error::Error>> {
+    let store = Store::open_in_memory()?;
+    store.save_library(&LibraryId::Own, "Me")?;
+    let library = Library::at("Me", &root.join("Me"), true);
+    let liked = Source {
+        id: SourceId("liked-songs".to_owned()),
+        kind: SourceKind::Liked,
+        name: "Liked Songs".to_owned(),
+        address: None,
+    };
+    let mut listing = store.begin_listing(&LibraryId::Own, &liked)?;
+    listing.add_page(&Page {
+        entries: [("s1", "A"), ("s2", "B")]
+            .iter()
+            .map(|(id, title)| Entry::Wanted {
+                song: Box::new(song(id, title)),
+                route: Route::Search,
+            })
+            .collect(),
+        unreadable: 0,
+    })?;
+    listing.finish(1)?;
+    for claimed in store.claim(Stage::Download, 2)? {
+        let path = Place::of(&library, &claimed.song).path(Format::Opus);
+        std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+        std::fs::write(&path, b"audio")?;
+        store.settle_download(
+            &claimed.id,
+            &DownloadOutcome::Landed {
+                path,
+                format: Format::Opus,
+                has_cover: false,
+            },
+            2,
+        )?;
+    }
+    Ok((store, library))
+}
+
+fn args(
+    store: &Store,
+    library: &Library,
+    music_root: &Path,
+    target: Target,
+    destination: Destination,
+    player: Option<Device>,
+) -> Result<SyncOutArgs, Box<dyn std::error::Error>> {
+    let songs: Vec<SendSong> = store
+        .select(&LibraryId::Own, &SongSelection::Whole)?
+        .into_iter()
+        .map(|selected| SendSong {
+            relative: Place::at(library, &selected.place).relative(selected.format),
+            id: selected.id,
+            file: selected.file,
+        })
+        .collect();
+    let choice = DestinationChoice::default();
+    let sync = plan(target, songs, Vec::new(), music_root, &choice)?;
+    Ok(SyncOutArgs {
+        store: store.clone(),
+        changed: Arc::new(Notify::new()),
+        sync,
+        destination,
+        library: LibraryId::Own,
+        choice,
+        space: None,
+        player,
+        parallelism: 2,
+    })
+}
+
+fn now() -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+#[tokio::test]
+async fn each_file_written_is_noted_and_recorded_at_the_destination_and_a_folder_gets_no_eject_offer()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let destination = Destination::folder(out.path());
+    let args = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        destination,
+        None,
+    )?;
+    let (_stop, stopped) = watch::channel(false);
+    let end = run_sync(args, stopped).await;
+    assert!(end.completed);
+    assert!(out.path().join("Band/Record/A.opus").is_file());
+    assert!(out.path().join("Band/Record/B.opus").is_file());
+    let state = store.state(&LibraryId::Own, now()?)?;
+    let line = state
+        .destinations
+        .lines
+        .first()
+        .ok_or("the destination has no line")?;
+    assert_eq!((line.songs_there, line.last_sync.is_some()), (2, true));
+    assert_eq!(state.destinations.finished.in_last_five_minutes(), 2);
+    assert_eq!(state.eject, None);
+    assert!(state.notices.is_empty(), "{:?}", state.notices);
+    Ok(())
+}
+
+fn player(mount: &Path) -> Device {
+    Device {
+        name: "SNOWSKY".to_owned(),
+        mount_point: mount.to_path_buf(),
+        volume_uuid: Some("U-1".to_owned()),
+        free_bytes: 1_000_000,
+        size_bytes: Some(2_000_000),
+        disk_image: false,
+        not_mounted: None,
+    }
+}
+
+#[tokio::test]
+async fn a_completed_sync_to_a_player_offers_it_for_eject_and_a_stopped_one_does_not() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let card = tempfile::tempdir()?;
+    let device = player(card.path());
+    let ran = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Player(device.clone()),
+        Destination::player(&device),
+        Some(device.clone()),
+    )?;
+    let (_stop, stopped) = watch::channel(false);
+    let end = run_sync(ran, stopped).await;
+    assert!(end.completed);
+    assert!(card.path().join("Music/Band/Record/A.opus").is_file());
+    assert_eq!(
+        store.state(&LibraryId::Own, now()?)?.eject,
+        Some(device.clone())
+    );
+
+    // A second player, stopped before its first file: the file in hand is finished, no more, and
+    // nothing is offered.
+    let (store, library) = library_with_two_songs(root.path())?;
+    let other = tempfile::tempdir()?;
+    let device = player(other.path());
+    let mut stopping = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Player(device.clone()),
+        Destination::player(&device),
+        Some(device.clone()),
+    )?;
+    stopping.parallelism = 1;
+    let (_stop, stopped) = watch::channel(true);
+    let end = run_sync(stopping, stopped).await;
+    assert!(!end.completed);
+    assert_eq!(store.state(&LibraryId::Own, now()?)?.eject, None);
+    let written = ["A", "B"]
+        .iter()
+        .filter(|title| {
+            other
+                .path()
+                .join(format!("Music/Band/Record/{title}.opus"))
+                .is_file()
+        })
+        .count();
+    assert_eq!(written, 1);
+    Ok(())
+}

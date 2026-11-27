@@ -1,81 +1,30 @@
-//! A failed task as the event the UI shows, and as the last-run line.
+//! Errors as the plain words of a notice or a failed song: what went wrong, and what to do.
 
-use sdl_core::{ErrorInfo, EventKind};
+use sdl_core::ErrorInfo;
 use sdl_devices::DevicesError;
 use sdl_library::LibraryError;
-use sdl_spotify::SpotifyError;
+use sdl_store::StoreError;
 use sdl_youtube::YoutubeError;
 
-use crate::TaskError;
-
-/// The terminal event for a task that ended on `error`: `RateLimited` for a Spotify 429, otherwise
-/// `Error` with what went wrong and what to do.
-pub(crate) fn failure_event(error: &TaskError) -> EventKind {
-    if let TaskError::Spotify(SpotifyError::RateLimited { retry_after }) = error {
-        return EventKind::RateLimited { wait: *retry_after };
+/// The notice for a failure of the store.
+pub(crate) fn store(error: &StoreError) -> ErrorInfo {
+    ErrorInfo {
+        message: error.to_string(),
+        advice: "Check that the settings folder has free space, then try again.".to_owned(),
     }
-    EventKind::Error(error_info(error))
 }
 
-/// What went wrong and what to do about it, in plain words.
-pub(crate) fn error_info(error: &TaskError) -> ErrorInfo {
-    const NETWORK: &str = "Check the internet connection, then try again.";
-    const DISK: &str =
-        "Check that the folder named above exists and has free space, then try again.";
+/// The notice for a failure of `YouTube` matching or fetching.
+pub(crate) fn youtube(error: &YoutubeError) -> ErrorInfo {
     let advice = match error {
-        TaskError::Youtube(YoutubeError::YtDlpNotFound)
-        | TaskError::Library(LibraryError::FfmpegNotFound)
-        | TaskError::Devices(DevicesError::Library(LibraryError::FfmpegNotFound)) => {
-            "Start sdl with `mise run tui` so it is on PATH."
-        }
-        TaskError::Youtube(YoutubeError::YtDlp(_) | YoutubeError::Listing(_)) => {
+        YoutubeError::YtDlpNotFound => "Start sdl with `mise run tui` so it is on PATH.",
+        YoutubeError::YtDlp(_) | YoutubeError::Listing(_) => {
             "Check the link, then try again. If it keeps failing, run `mise upgrade` to update yt-dlp."
         }
-        TaskError::Youtube(YoutubeError::Search(_))
-        | TaskError::Spotify(SpotifyError::Api(_))
-        | TaskError::Library(LibraryError::MusicBrainz(_)) => NETWORK,
-        TaskError::Spotify(SpotifyError::Forbidden { .. }) => {
-            "Check the app's settings on the Spotify developer dashboard, then try again."
+        YoutubeError::Search(_) => "Check the internet connection, then try again.",
+        YoutubeError::Io(_) => {
+            "Check that the music folder exists and has free space, then try again."
         }
-        TaskError::Spotify(SpotifyError::RateLimited { .. }) => {
-            "Run Sync Spotify again after the wait."
-        }
-        TaskError::Spotify(SpotifyError::Browser(_)) => {
-            "Check that macOS has a default web browser, then try again."
-        }
-        TaskError::Spotify(SpotifyError::Listen(_)) => {
-            "Another program is using port 9900. Close it, then try again."
-        }
-        TaskError::Spotify(SpotifyError::SignInRefused(_)) => {
-            "Run Sync Spotify again and allow access in the browser."
-        }
-        TaskError::Spotify(SpotifyError::BadListId(_)) => "Untick that list and try again.",
-        TaskError::Devices(DevicesError::Diskutil { .. } | DevicesError::Watch(_)) => {
-            "Check that the device is still plugged in, press r to look again, then try again."
-        }
-        TaskError::Devices(DevicesError::Full { .. }) => {
-            "Free some space on the device or pick fewer songs. The files already copied stay."
-        }
-        TaskError::Devices(DevicesError::Gone { .. }) => {
-            "Plug the device back in and run Sync device again. The files already copied stay."
-        }
-        TaskError::Library(LibraryError::Full { .. }) => {
-            "Free some space there or pick fewer songs, then try again. The files already written stay."
-        }
-        TaskError::Library(LibraryError::Ffmpeg { .. }) => {
-            "Check that the file plays, then try again."
-        }
-        TaskError::State(_) => crate::runner::STATE_ADVICE,
-        TaskError::NewLibrary(
-            sdl_core::NewLibraryError::Empty | sdl_core::NewLibraryError::Exists(_),
-        ) => "Choose another name for the library.",
-        TaskError::Youtube(YoutubeError::Io(_))
-        | TaskError::Io(_)
-        | TaskError::NewLibrary(sdl_core::NewLibraryError::Io(_))
-        | TaskError::Devices(DevicesError::Io { .. } | DevicesError::Library(_))
-        | TaskError::Library(
-            LibraryError::Io { .. } | LibraryError::Tag { .. } | LibraryError::Task(_),
-        ) => DISK,
     };
     ErrorInfo {
         message: error.to_string(),
@@ -83,51 +32,43 @@ pub(crate) fn error_info(error: &TaskError) -> ErrorInfo {
     }
 }
 
-/// The last-run line for a terminal failure event.
-pub(crate) fn failure_line(event: &EventKind) -> String {
-    match event {
-        EventKind::RateLimited { .. } => "stopped: Spotify rate limit reached".to_owned(),
-        EventKind::Error(info) => format!("failed: {}", info.message),
-        _ => "failed".to_owned(),
+/// The notice for a failure of the library crate (tags, converter).
+pub(crate) fn library(error: &LibraryError) -> ErrorInfo {
+    let advice = match error {
+        LibraryError::FfmpegNotFound => "Start sdl with `mise run tui` so it is on PATH.",
+        LibraryError::Full { .. } => {
+            "Free some space there or pick fewer songs, then try again. The files already written stay."
+        }
+        LibraryError::Ffmpeg { .. } => "Check that the file plays, then try again.",
+        LibraryError::MusicBrainz(_) => "Check the internet connection, then try again.",
+        LibraryError::Io { .. } | LibraryError::Tag { .. } | LibraryError::Task(_) => {
+            "Check that the folder named above exists and has free space, then try again."
+        }
+    };
+    ErrorInfo {
+        message: error.to_string(),
+        advice: advice.to_owned(),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
+/// One sentence for a failed song: what happened and what to do.
+pub(crate) fn sentence(info: &ErrorInfo) -> String {
+    format!("{}. {}", info.message.trim_end_matches('.'), info.advice)
+}
 
-    #[test]
-    fn a_429_is_rate_limited_with_its_wait() {
-        let error = TaskError::Spotify(SpotifyError::RateLimited {
-            retry_after: Some(Duration::from_secs(30)),
-        });
-        assert_eq!(
-            failure_event(&error),
-            EventKind::RateLimited {
-                wait: Some(Duration::from_secs(30))
-            }
-        );
-    }
-
-    #[test]
-    fn a_403_is_a_plain_error_with_spotifys_reason() -> Result<(), String> {
-        let error = TaskError::Spotify(SpotifyError::Forbidden {
-            reason: "user not registered".into(),
-        });
-        let EventKind::Error(info) = failure_event(&error) else {
-            return Err("expected an Error event".to_owned());
-        };
-        assert!(info.message.contains("user not registered"));
-        assert_ne!(info.advice, "");
-        Ok(())
-    }
-
-    #[test]
-    fn missing_yt_dlp_says_how_to_start() {
-        let error = TaskError::Youtube(YoutubeError::YtDlpNotFound);
-        let event = failure_event(&error);
-        assert_eq!(failure_line(&event), "failed: yt-dlp was not found on PATH");
-        assert!(matches!(&event, EventKind::Error(info) if info.advice.contains("mise run tui")));
+/// The notice for a failure of a player or destination.
+pub(crate) fn devices(error: &DevicesError) -> ErrorInfo {
+    let advice = match error {
+        DevicesError::Diskutil { .. } | DevicesError::Watch(_) => {
+            "Check that the device is still plugged in, then try again."
+        }
+        DevicesError::Library(inner) => return library(inner),
+        DevicesError::Io { .. } => {
+            "Check that the device is still plugged in and has free space, then try again."
+        }
+    };
+    ErrorInfo {
+        message: error.to_string(),
+        advice: advice.to_owned(),
     }
 }

@@ -1,43 +1,36 @@
-//! The tools check (F13): which outside tools the functions need are missing, and installing them
-//! with mise.
+//! The tools check (F13): which outside tools are missing, and installing them with mise.
 
 use std::ffi::OsString;
 
+use sdl_core::Tool;
 use sdl_core::process::{self, ToolError};
 
-/// The tools the functions run, as the command name and the name mise installs it under.
-const TOOLS: [(&str, &str); 3] = [
-    ("yt-dlp", "yt-dlp"),
-    ("ffmpeg", "conda:ffmpeg"),
-    ("deno", "deno"),
-];
+/// The command a tool is found under on `PATH`, and the name mise installs it under.
+const fn names(tool: Tool) -> (&'static str, &'static str) {
+    match tool {
+        Tool::YtDlp => ("yt-dlp", "yt-dlp"),
+        Tool::Ffmpeg => ("ffmpeg", "conda:ffmpeg"),
+        Tool::Deno => ("deno", "deno"),
+    }
+}
 
-/// The tools that are not on `PATH`, by command name.
+const ALL: [Tool; 3] = [Tool::YtDlp, Tool::Ffmpeg, Tool::Deno];
+
+/// The tools that are not on `PATH`.
 #[must_use]
-pub fn missing_tools() -> Vec<String> {
-    TOOLS
-        .iter()
-        .filter(|(command, _)| !process::on_path(command))
-        .map(|(command, _)| (*command).to_owned())
+pub fn missing() -> Vec<Tool> {
+    ALL.into_iter()
+        .filter(|tool| !process::on_path(names(*tool).0))
         .collect()
 }
 
-/// The names mise installs the tools called `names` (by command name) under.
-fn mise_names(names: &[String]) -> Vec<&'static str> {
-    TOOLS
-        .iter()
-        .filter(|(command, _)| names.iter().any(|name| name == command))
-        .map(|(_, mise_name)| *mise_name)
-        .collect()
-}
-
-/// Run `mise install` for the tools named (by command name).
+/// Run `mise install` for `tools`.
 ///
 /// # Errors
 /// What went wrong, in plain words: mise is missing, could not be run, or said why it failed.
-pub async fn install_tools(names: &[String]) -> Result<(), String> {
+pub async fn install(tools: &[Tool]) -> Result<(), String> {
     let mut args = vec![OsString::from("install")];
-    args.extend(mise_names(names).into_iter().map(OsString::from));
+    args.extend(tools.iter().map(|tool| OsString::from(names(*tool).1)));
     process::run("mise", &args)
         .await
         .map(drop)
@@ -52,8 +45,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn commands_map_to_the_names_mise_installs_them_under() {
-        let wanted = ["ffmpeg".to_owned(), "yt-dlp".to_owned(), "other".to_owned()];
-        assert_eq!(mise_names(&wanted), ["yt-dlp", "conda:ffmpeg"]);
+    fn tools_map_to_the_names_mise_installs_them_under() {
+        assert_eq!(names(Tool::Ffmpeg), ("ffmpeg", "conda:ffmpeg"));
+        assert_eq!(names(Tool::YtDlp).1, "yt-dlp");
     }
 }
