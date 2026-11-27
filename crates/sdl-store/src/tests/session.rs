@@ -8,7 +8,7 @@ use sdl_core::{
     SourcesForm, Stage, Tool, ToolsStatus,
 };
 
-use super::{OWN, TestResult, liked, list, nothing, song};
+use super::{NOW, OWN, TestResult, liked, list, nothing, song};
 use crate::{Session, SongsOpen, Store};
 
 fn player(name: &str, uuid: &str, mounted: bool) -> Device {
@@ -17,6 +17,7 @@ fn player(name: &str, uuid: &str, mounted: bool) -> Device {
         mount_point: format!("/Volumes/{name}").into(),
         volume_uuid: Some(uuid.into()),
         free_bytes: 1_000,
+        size_bytes: Some(2_000),
         disk_image: false,
         not_mounted: (!mounted).then(|| "disk4s2".to_owned()),
     }
@@ -34,6 +35,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
             candidates: Vec::new(),
             reason: "no result matched".into(),
         },
+        NOW,
     )?;
 
     let sources_form = SourcesForm {
@@ -43,6 +45,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
             id: "liked-songs".into(),
             count: 12,
         }]),
+        folders: Arc::from(Vec::new()),
     };
     let plan = PlanSummary {
         files: 4,
@@ -60,6 +63,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
     let tools = ToolsStatus {
         missing: vec![Tool::YtDlp, Tool::Deno],
         install: Some(InstallOutcome::Failed("mise said no".into())),
+        installing: false,
     };
     let snowsky = player("SNOWSKY", "UUID-1", true);
     let other = player("OTHER", "UUID-2", false);
@@ -73,7 +77,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
     store.set_session(Session::Tools(tools.clone()))?;
     store.set_session(Session::SyncOutRunning(true))?;
 
-    let shown = store.state(&OWN)?;
+    let shown = store.state(&OWN, NOW)?;
     assert!(shown.sources.downloads_paused);
     assert_eq!(shown.sources_form, Some(sources_form));
     assert_eq!(shown.destinations_form, Some(destinations_form));
@@ -89,12 +93,12 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
     store.set_session(Session::SongsOpen(Some(SongsOpen::Review(Some(SourceId(
         "nope".into(),
     ))))))?;
-    let Some(SongList::Review(review)) = store.state(&OWN)?.songs_open else {
+    let Some(SongList::Review(review)) = store.state(&OWN, NOW)?.songs_open else {
         return Err("Review should be open".into());
     };
     assert!(nothing(&review), "no held song is named by that source");
     store.set_session(Session::SongsOpen(Some(SongsOpen::Attention)))?;
-    let Some(SongList::Attention(attention)) = store.state(&OWN)?.songs_open else {
+    let Some(SongList::Attention(attention)) = store.state(&OWN, NOW)?.songs_open else {
         return Err("the attention list should be open".into());
     };
     assert_eq!(attention.len(), 1);
@@ -107,7 +111,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
     store.set_session(Session::Players(Vec::new()))?;
     store.set_session(Session::Tools(ToolsStatus::default()))?;
     store.set_session(Session::SyncOutRunning(false))?;
-    let cleared = store.state(&OWN)?;
+    let cleared = store.state(&OWN, NOW)?;
     assert!(!cleared.sources.downloads_paused && !cleared.destinations.sync_out_running);
     assert!(cleared.sources_form.is_none() && cleared.destinations_form.is_none());
     assert!(cleared.songs_open.is_none() && cleared.eject.is_none());
@@ -121,11 +125,11 @@ fn a_remembered_player_is_plugged_in_while_it_is_seen() -> TestResult {
     let store = Store::open_in_memory()?;
     let snowsky = player("SNOWSKY", "UUID-1", true);
     let destination = Destination::player(&snowsky);
-    store.remember_destination(&destination, &DestinationChoice::default(), None)?;
-    assert!(!store.state(&OWN)?.destinations.lines[0].plugged_in);
+    store.remember_destination(&destination, &DestinationChoice::default(), None, None)?;
+    assert!(!store.state(&OWN, NOW)?.destinations.lines[0].plugged_in);
 
     store.set_session(Session::Players(vec![snowsky]))?;
-    let line = &store.state(&OWN)?.destinations.lines[0];
+    let line = &store.state(&OWN, NOW)?.destinations.lines[0];
     assert!(line.plugged_in);
     assert_eq!(line.free_bytes, Some(1_000));
     Ok(())
@@ -139,24 +143,45 @@ fn notice(message: &str) -> ErrorInfo {
 }
 
 #[test]
-fn notices_show_oldest_first_and_dismissing_removes_only_the_oldest() -> TestResult {
+fn notices_are_numbered_oldest_first_and_dismissing_a_number_removes_only_that_notice() -> TestResult
+{
     let store = Store::open_in_memory()?;
     store.add_notice(&notice("first"))?;
     store.add_notice(&notice("second"))?;
     store.add_notice(&notice("third"))?;
-    let shown = |store: &Store| -> Result<Vec<String>, crate::StoreError> {
+    let shown = |store: &Store| -> Result<Vec<(u64, String)>, crate::StoreError> {
         Ok(store
-            .state(&OWN)?
+            .state(&OWN, NOW)?
             .notices
             .into_iter()
-            .map(|notice| notice.message)
+            .map(|notice| (notice.id, notice.info.message))
             .collect())
     };
-    assert_eq!(shown(&store)?, ["first", "second", "third"]);
-    assert_eq!(store.state(&OWN)?.notices[0].advice, "Try again later.");
+    let numbered = |list: &[(u64, &str)]| -> Vec<(u64, String)> {
+        list.iter()
+            .map(|(id, message)| (*id, (*message).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        shown(&store)?,
+        numbered(&[(1, "first"), (2, "second"), (3, "third")])
+    );
+    assert_eq!(
+        store.state(&OWN, NOW)?.notices[0].info.advice,
+        "Try again later."
+    );
 
-    store.dismiss_notice()?;
-    assert_eq!(shown(&store)?, ["second", "third"]);
+    store.dismiss_notice(2)?;
+    assert_eq!(shown(&store)?, numbered(&[(1, "first"), (3, "third")]));
+    store.dismiss_notice(2)?;
+    store.dismiss_notice(99)?;
+    assert_eq!(shown(&store)?, numbered(&[(1, "first"), (3, "third")]));
+    store.add_notice(&notice("fourth"))?;
+    assert_eq!(
+        shown(&store)?,
+        numbered(&[(1, "first"), (3, "third"), (4, "fourth")]),
+        "a number is never given twice"
+    );
     Ok(())
 }
 
@@ -177,10 +202,12 @@ fn session_state_is_not_durable() -> TestResult {
     store.set_session(Session::Tools(ToolsStatus {
         missing: vec![Tool::Ffmpeg],
         install: None,
+        installing: false,
     }))?;
     store.set_session(Session::SourcesForm(Some(SourcesForm {
         sign_in: SignInState::SignedIn,
         lists: Arc::from(Vec::new()),
+        folders: Arc::from(Vec::new()),
     })))?;
     store.set_session(Session::DestinationsForm(Some(DestinationsForm {
         playlists: Arc::from(Vec::new()),
@@ -191,7 +218,7 @@ fn session_state_is_not_durable() -> TestResult {
     drop(store);
 
     let reopened = Store::open(&path)?;
-    let state = reopened.state(&OWN)?;
+    let state = reopened.state(&OWN, NOW)?;
     assert_eq!(state.sources.total(), 2, "the songs are durable");
     assert!(nothing(&state.sources.in_hand));
     assert!(state.sources.lines.iter().all(|line| !line.being_listed));
@@ -206,5 +233,36 @@ fn session_state_is_not_durable() -> TestResult {
         "nothing is in hand"
     );
     drop(listing);
+    Ok(())
+}
+
+#[test]
+fn the_pieces_of_the_third_run_are_set_read_back_and_gone_after_a_reopen() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("sdl.db");
+    let store = Store::open(&path)?;
+    store.set_session(Session::Tools(ToolsStatus {
+        missing: vec![Tool::Deno],
+        install: None,
+        installing: true,
+    }))?;
+    store.set_session(Session::Ejecting(true))?;
+    store.set_session(Session::SourcesForm(Some(SourcesForm {
+        sign_in: SignInState::Checking,
+        lists: Arc::from(Vec::new()),
+        folders: Arc::from(vec!["Music".to_owned(), "Podcasts".to_owned()]),
+    })))?;
+
+    let state = store.state(&OWN, NOW)?;
+    assert!(state.tools.installing);
+    assert!(state.ejecting);
+    let form = state.sources_form.ok_or("the form is open")?;
+    assert_eq!(form.sign_in, SignInState::Checking);
+    assert_eq!(&*form.folders, ["Music", "Podcasts"]);
+
+    drop(store);
+    let reopened = Store::open(&path)?.state(&OWN, NOW)?;
+    assert!(!reopened.tools.installing && !reopened.ejecting);
+    assert!(reopened.sources_form.is_none());
     Ok(())
 }

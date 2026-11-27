@@ -1,13 +1,13 @@
 //! Claiming songs for a stage, releasing a claim, and settling an outcome (F14).
 
-use rusqlite::{Row, params};
+use rusqlite::{Row, Transaction, params};
 use sdl_core::{
     Claimed, DownloadOutcome, GenreOutcome, LibraryId, Route, SongId, Stage, WantedSong,
 };
 
 use crate::listing::lose_file;
 use crate::review::CandidateRow;
-use crate::sql::limit;
+use crate::sql::{limit, signed};
 use crate::{Store, StoreError};
 
 /// The text a stage is kept as while it holds a song.
@@ -23,7 +23,32 @@ fn route_of(kind: Option<&str>, url: Option<String>) -> Route {
     match (kind, url) {
         (Some("link"), Some(url)) => Route::Link { url },
         (Some("audio"), Some(url)) => Route::LinkAudio { url },
+        (Some("file"), Some(path)) => Route::File { path: path.into() },
         _ => Route::Search,
+    }
+}
+
+/// Notes for this run that `subject` finished a piece of work of `kind` at `at`.
+pub(crate) fn note_settled(
+    tx: &Transaction<'_>,
+    kind: &str,
+    subject: &str,
+    at: u64,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO settled (kind, subject, at) VALUES (?1, ?2, ?3)",
+        params![kind, subject, signed(at)],
+    )?;
+    Ok(())
+}
+
+/// The route as it is stored: its kind and its address or path; the search is stored as none.
+pub(crate) fn route_text(route: &Route) -> (Option<&'static str>, Option<String>) {
+    match route {
+        Route::Search => (None, None),
+        Route::Link { url } => (Some("link"), Some(url.clone())),
+        Route::LinkAudio { url } => (Some("audio"), Some(url.clone())),
+        Route::File { path } => (Some("file"), Some(path.to_string_lossy().into_owned())),
     }
 }
 
@@ -49,7 +74,7 @@ impl Store {
     pub fn claim(&self, stage: Stage, how_many: usize) -> Result<Vec<Claimed>, StoreError> {
         let wanted = match stage {
             Stage::Download => {
-                "state = 'wanted' AND (route_kind IS NOT NULL OR EXISTS (
+                "state = 'wanted' AND (decided = 1 OR EXISTS (
                     SELECT 1 FROM membership JOIN source
                       ON source.library = membership.library AND source.id = membership.source
                     WHERE membership.song = song.n AND source.ticked = 1))"
@@ -108,15 +133,17 @@ impl Store {
         &self,
         song: &SongId,
         outcome: &DownloadOutcome,
+        at: u64,
     ) -> Result<(), StoreError> {
         self.with(|conn| {
             let tx = conn.transaction()?;
             match outcome {
                 DownloadOutcome::Landed { path, format, .. } => {
+                    note_settled(&tx, "download", &song.0, at)?;
                     tx.execute(
                         "UPDATE song SET state = 'downloaded', genre = 'waiting', path = ?2,
                                 format = ?3, reason = NULL, candidates = NULL,
-                                route_kind = NULL, route_url = NULL
+                                route_kind = NULL, route_url = NULL, decided = 0
                          WHERE uid = ?1",
                         params![song.0, path.to_string_lossy(), format.extension()],
                     )?;
@@ -153,7 +180,12 @@ impl Store {
     ///
     /// # Errors
     /// SQLite refused.
-    pub fn settle_genre(&self, song: &SongId, outcome: GenreOutcome) -> Result<(), StoreError> {
+    pub fn settle_genre(
+        &self,
+        song: &SongId,
+        outcome: GenreOutcome,
+        at: u64,
+    ) -> Result<(), StoreError> {
         let genre = match outcome {
             GenreOutcome::Found => Some("has"),
             GenreOutcome::NoneFound => Some("none"),
@@ -166,6 +198,9 @@ impl Store {
                     row.get::<_, i64>(0)
                 })?;
                 lose_file(&tx, n)?;
+            }
+            if outcome == GenreOutcome::Found {
+                note_settled(&tx, "genre", &song.0, at)?;
             }
             if let Some(genre) = genre {
                 tx.execute(

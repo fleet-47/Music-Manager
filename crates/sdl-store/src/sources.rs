@@ -74,23 +74,26 @@ pub(crate) fn save_source(
     let named = source.kind != SourceKind::SingleLinks && source.name != source.id.0;
     let file_name = named.then_some(if taken { unique } else { plain });
     tx.execute(
-        "INSERT INTO source (library, id, kind, name, file_name) VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO source (library, id, kind, name, file_name, address)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (library, id) DO UPDATE SET
-            kind = ?3, name = ?4, file_name = COALESCE(file_name, ?5)",
+            kind = ?3, name = ?4, file_name = COALESCE(file_name, ?5),
+            address = COALESCE(?6, address)",
         params![
             library,
             source.id.0,
             kind_text(source.kind),
             source.name,
-            file_name
+            file_name,
+            source.address
         ],
     )?;
     Ok(())
 }
 
 impl Store {
-    /// Saves which of a library's sources are ticked: `ticked` are, every other source of the
-    /// library is not. A source not known yet is saved.
+    /// Saves which of a library's sources are ticked: `ticked` are, every other listed source of
+    /// the library is not. A collected source is never changed by it. A source not known yet is saved.
     ///
     /// # Errors
     /// SQLite refused.
@@ -99,8 +102,12 @@ impl Store {
         self.with(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "UPDATE source SET ticked = 0 WHERE library = ?1",
-                [&library],
+                "UPDATE source SET ticked = 0 WHERE library = ?1 AND kind NOT IN (?2, ?3)",
+                params![
+                    library,
+                    kind_text(SourceKind::SingleLinks),
+                    kind_text(SourceKind::Player)
+                ],
             )?;
             for source in ticked {
                 save_source(&tx, &library, source)?;
@@ -122,7 +129,7 @@ impl Store {
         let library = String::from(library.clone());
         self.with(|conn| {
             let mut query = conn.prepare(
-                "SELECT id, kind, name, ticked, file_name FROM source
+                "SELECT id, kind, name, ticked, file_name, address FROM source
                  WHERE library = ?1 ORDER BY rowid",
             )?;
             let rows = query.query_map([&library], |row| {
@@ -131,6 +138,7 @@ impl Store {
                         id: SourceId(row.get(0)?),
                         kind: kind_of_text(&row.get::<_, String>(1)?),
                         name: row.get(2)?,
+                        address: row.get(5)?,
                     },
                     ticked: row.get(3)?,
                     file_name: row.get(4)?,

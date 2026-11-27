@@ -75,7 +75,8 @@ fn mark_downloaded(
                     WHEN 1 THEN 'has'
                     WHEN 0 THEN CASE WHEN genre = 'none' THEN 'none' ELSE 'waiting' END
                     ELSE COALESCE(genre, 'waiting') END,
-                reason = NULL, candidates = NULL, route_kind = NULL, route_url = NULL
+                reason = NULL, candidates = NULL, route_kind = NULL, route_url = NULL,
+                decided = 0
          WHERE n = ?1",
         params![
             n,
@@ -104,7 +105,6 @@ fn new_downloaded(
         source: SongSource::Link {
             item_url: key.clone(),
             video_id: String::new(),
-            direct: false,
         },
         title: tags.title.clone(),
         artists: tags.artists.clone(),
@@ -194,6 +194,14 @@ impl Store {
         let library = String::from(library.clone());
         self.with(|conn| {
             let tx = conn.transaction()?;
+            let name = root.file_name().map_or_else(
+                || library.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            tx.execute(
+                "INSERT OR IGNORE INTO library (id, name) VALUES (?1, ?2)",
+                params![library, name],
+            )?;
             let mut touched = Vec::new();
             for file in files {
                 let (Some(place), Some(format)) =

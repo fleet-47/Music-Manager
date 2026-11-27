@@ -1,11 +1,11 @@
 //! Ticks, a library's sources and the keys a source has delivered (F14).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use sdl_core::{Format, SourceId, SourceKind};
+use sdl_core::{Entry, Format, Page, Source, SourceId, SourceKind, Stage};
 
 use super::reconcile::{seen, tags};
-use super::{OWN, TestResult, liked, list, playlist, song};
+use super::{NOW, OWN, TestResult, liked, links, list, playlist, song};
 use crate::{SongSelection, Store};
 
 #[test]
@@ -17,13 +17,13 @@ fn ticks_decide_which_sources_count_and_sources_read_back_with_their_ticks_and_k
     list(&store, &OWN, &liked(), &[song("a"), shouted])?;
     list(&store, &OWN, &playlist("pl", "Mix"), &[song("c")])?;
     assert_eq!(
-        store.state(&OWN)?.sources.total(),
+        store.state(&OWN, NOW)?.sources.total(),
         2,
         "a and b are one song"
     );
 
     store.set_ticks(&OWN, &[playlist("pl", "Mix")])?;
-    let sources = store.state(&OWN)?.sources;
+    let sources = store.state(&OWN, NOW)?.sources;
     assert_eq!(
         sources.total(),
         1,
@@ -162,5 +162,97 @@ fn a_selection_gives_downloaded_songs_once_with_their_files_in_the_sources_order
         [a],
         "c is not downloaded"
     );
+    Ok(())
+}
+
+#[test]
+fn saving_the_ticks_never_changes_a_collected_source() -> TestResult {
+    let store = Store::open_in_memory()?;
+    list(&store, &OWN, &links(), &[song("a")])?;
+    list(&store, &OWN, &liked(), &[song("b")])?;
+
+    store.set_ticks(&OWN, &[])?;
+    let state = store.state(&OWN, NOW)?;
+    assert_eq!(state.sources.total(), 1, "only Links still counts");
+    let names: Vec<&str> = state
+        .sources
+        .lines
+        .iter()
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(names, ["Links"]);
+    let claimed = store.claim(Stage::Download, 5)?;
+    let titles: Vec<&str> = claimed
+        .iter()
+        .map(|claimed| claimed.song.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Song a"]);
+    Ok(())
+}
+
+fn link_playlist(address: &str) -> Source {
+    Source {
+        id: SourceId("PL123".into()),
+        kind: SourceKind::LinkPlaylist,
+        name: "Road trip".into(),
+        address: Some(address.into()),
+    }
+}
+
+#[test]
+fn a_link_playlists_address_is_kept_and_a_newer_address_replaces_it() -> TestResult {
+    let store = Store::open_in_memory()?;
+    list(
+        &store,
+        &OWN,
+        &link_playlist("https://youtube.com/playlist?list=PL123"),
+        &[song("a")],
+    )?;
+    let addresses = |store: &Store| -> Result<Vec<Option<String>>, crate::StoreError> {
+        Ok(store
+            .sources(&OWN)?
+            .into_iter()
+            .map(|info| info.source.address)
+            .collect())
+    };
+    assert_eq!(
+        addresses(&store)?,
+        [Some("https://youtube.com/playlist?list=PL123".to_owned())]
+    );
+
+    list(
+        &store,
+        &OWN,
+        &link_playlist("https://music.youtube.com/playlist?list=PL123"),
+        &[song("a")],
+    )?;
+    assert_eq!(
+        addresses(&store)?,
+        [Some(
+            "https://music.youtube.com/playlist?list=PL123".to_owned()
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_songs_place_is_read_back_as_the_path_it_was_kept_as_at_any_depth() -> TestResult {
+    let store = Store::open_in_memory()?;
+    store.reconcile(
+        &OWN,
+        Path::new("/music/Me"),
+        &[seen("Unsorted/Old/sub/x.mp3", 10, 5, tags("x"))],
+    )?;
+    let mut listing = store.begin_listing(&OWN, &playlist("pl", "Mix"))?;
+    listing.add_page(&Page {
+        entries: vec![Entry::Delivered("file:Unsorted/Old/sub/x".into())],
+        unreadable: 0,
+    })?;
+    listing.finish(1_000)?;
+
+    let songs = store.source_songs(&OWN, &SourceId("pl".into()))?.songs;
+    let places: Vec<PathBuf> = songs.iter().map(|song| song.place.clone()).collect();
+    assert_eq!(places, [PathBuf::from("Unsorted/Old/sub/x")]);
+    assert_eq!(songs[0].format, Some(Format::Mp3));
     Ok(())
 }

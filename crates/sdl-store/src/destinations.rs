@@ -6,6 +6,7 @@ use sdl_core::{
     SongId, SourceId,
 };
 
+use crate::claims::note_settled;
 use crate::selection::{SongSelection, select_in};
 use crate::sql::{maybe_unsigned, signed, unsigned};
 use crate::{Store, StoreError};
@@ -24,6 +25,15 @@ const fn kind_text(kind: DestinationKind) -> &'static str {
         DestinationKind::Player => "player",
         DestinationKind::Folder => "folder",
     }
+}
+
+/// A destination's free space and size, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    /// Free space.
+    pub free_bytes: Option<u64>,
+    /// The volume's size.
+    pub size_bytes: Option<u64>,
 }
 
 /// The sources whose playlist files `stems` name, in the order given.
@@ -48,10 +58,16 @@ fn sources_of_playlists(
 /// One line per remembered destination, in the order they were first remembered.
 pub(crate) fn lines(conn: &Connection, library: &str) -> Result<Vec<DestinationLine>, StoreError> {
     let mut query = conn.prepare(
-        "SELECT rowid, id, kind, name, choice, last_sync, last_scan FROM destination ORDER BY rowid",
+        "SELECT rowid, id, kind, name, choice, last_sync, last_scan,
+                CASE WHEN destination.library IS NOT ?1 THEN
+                    COALESCE((SELECT name FROM library WHERE library.id = destination.library),
+                             destination.library)
+                END,
+                free_bytes, size_bytes
+         FROM destination ORDER BY rowid",
     )?;
     let rows = query
-        .query_map([], |row| {
+        .query_map([library], |row| {
             Ok((
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
@@ -59,11 +75,16 @@ pub(crate) fn lines(conn: &Connection, library: &str) -> Result<Vec<DestinationL
                 row.get::<_, String>(4)?,
                 maybe_unsigned(row, 5)?,
                 maybe_unsigned(row, 6)?,
+                row.get::<_, Option<String>>(7)?,
+                maybe_unsigned(row, 8)?,
+                maybe_unsigned(row, 9)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut lines = Vec::new();
-    for (id, kind, name, choice, last_sync, last_scan) in rows {
+    for (id, kind, name, choice, last_sync, last_scan, other_library, free_bytes, size_bytes) in
+        rows
+    {
         let choice: DestinationChoice = toml::from_str(&choice)?;
         let selection = if choice.what.whole_library {
             SongSelection::Whole
@@ -87,12 +108,13 @@ pub(crate) fn lines(conn: &Connection, library: &str) -> Result<Vec<DestinationL
                 name,
             },
             plugged_in: false,
-            format: choice.format,
+            choice,
+            other_library,
             songs_in_selection: u64::try_from(select_in(conn, library, &selection)?.len())
                 .unwrap_or(u64::MAX),
             songs_there: there,
-            free_bytes: None,
-            size_bytes: None,
+            free_bytes,
+            size_bytes,
             last_sync,
             last_scan,
         });
@@ -110,26 +132,47 @@ impl Store {
         destination: &Destination,
         choice: &DestinationChoice,
         last_library: Option<&LibraryId>,
+        space: Option<DiskSpace>,
     ) -> Result<(), StoreError> {
         let choice = toml::to_string(choice)?;
         let last_library = last_library.map(|library| String::from(library.clone()));
+        let free_bytes = space.and_then(|space| space.free_bytes).map(signed);
+        let size_bytes = space.and_then(|space| space.size_bytes).map(signed);
         self.with(|conn| {
             conn.execute(
-                "INSERT INTO destination (id, kind, name, choice, library) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (id) DO UPDATE SET kind = ?2, name = ?3, choice = ?4, library = ?5",
+                "INSERT INTO destination (id, kind, name, choice, library, free_bytes, size_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET kind = ?2, name = ?3, choice = ?4, library = ?5,
+                    free_bytes = COALESCE(?6, free_bytes), size_bytes = COALESCE(?7, size_bytes)",
                 params![
                     destination.id.0,
                     kind_text(destination.kind),
                     destination.name,
                     choice,
-                    last_library
+                    last_library,
+                    free_bytes,
+                    size_bytes
                 ],
             )?;
             Ok(())
         })
     }
 
-    /// Records the songs a destination holds, with the time (seconds since the Unix epoch). A
+    /// Notes that a sync out wrote one file at `destination` at `at` (seconds since the Unix
+    /// epoch), for the rate of the files written lately.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn note_written(&self, destination: &DestinationId, at: u64) -> Result<(), StoreError> {
+        self.with(|conn| {
+            let tx = conn.transaction()?;
+            note_settled(&tx, "written", &destination.0, at)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Records the songs of `library` a destination holds, with the time (seconds since the Unix epoch). A
     /// finished sync is also its last sync.
     ///
     /// # Errors
@@ -137,21 +180,24 @@ impl Store {
     pub fn record_holds(
         &self,
         destination: &DestinationId,
+        library: &LibraryId,
         songs: &[SongId],
         at: u64,
         why: Holds,
     ) -> Result<(), StoreError> {
+        let library = String::from(library.clone());
         self.with(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "DELETE FROM destination_song WHERE destination = ?1",
-                [&destination.0],
+                "DELETE FROM destination_song WHERE destination = ?1
+                   AND song IN (SELECT n FROM song WHERE library = ?2)",
+                params![destination.0, library],
             )?;
             for song in songs {
                 tx.execute(
                     "INSERT OR IGNORE INTO destination_song (destination, song)
-                     SELECT ?1, n FROM song WHERE uid = ?2",
-                    params![destination.0, song.0],
+                     SELECT ?1, n FROM song WHERE uid = ?2 AND library = ?3",
+                    params![destination.0, song.0, library],
                 )?;
             }
             tx.execute(

@@ -43,7 +43,7 @@ pub(crate) fn held_in(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut named_by = conn.prepare(
-        "SELECT source.id, source.kind, source.name FROM membership JOIN source
+        "SELECT source.id, source.kind, source.name, source.address FROM membership JOIN source
            ON source.library = membership.library AND source.id = membership.source
          WHERE membership.song = ?1 ORDER BY source.rowid",
     )?;
@@ -55,6 +55,7 @@ pub(crate) fn held_in(
                     id: SourceId(row.get(0)?),
                     kind: kind_of_text(&row.get::<_, String>(1)?),
                     name: row.get(2)?,
+                    address: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -149,7 +150,7 @@ impl Store {
         };
         self.with(|conn| {
             conn.execute(
-                "UPDATE song SET state = 'wanted', route_kind = ?2, route_url = ?3,
+                "UPDATE song SET state = 'wanted', route_kind = ?2, route_url = ?3, decided = 1,
                         reason = NULL, candidates = NULL
                  WHERE uid = ?1 AND state = 'held'",
                 params![song.0, kind, url],
@@ -194,7 +195,7 @@ impl Store {
         })?;
         match toml::from_str::<WantedSong>(&wanted)?.source {
             SongSource::Link { item_url, .. } => Ok(item_url),
-            SongSource::Spotify { .. } => Err(StoreError::NotFromALink),
+            SongSource::Spotify { .. } | SongSource::File { .. } => Err(StoreError::NotFromALink),
         }
     }
 }

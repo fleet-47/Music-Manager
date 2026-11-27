@@ -5,7 +5,7 @@ use std::path::Path;
 use sdl_core::{DestinationKind, Format, LibraryId, SourceKind};
 
 use super::reconcile::{seen, tags};
-use super::{OWN, TestResult, liked, list, nothing, song};
+use super::{NOW, OWN, TestResult, liked, list, nothing, song};
 use crate::Store;
 
 const STATE: &str = r#"
@@ -56,19 +56,19 @@ fn an_old_state_file_becomes_ticked_sources_never_keys_and_destinations() -> Tes
 
     list(&store, &OWN, &liked(), &[song("track1"), song("t2")])?;
     assert_eq!(
-        store.state(&OWN)?.sources.total(),
+        store.state(&OWN, NOW)?.sources.total(),
         1,
         "track1 is never, for the owner's library"
     );
     let sam = LibraryId::Other("Sam".into());
     list(&store, &sam, &liked(), &[song("track1"), song("t2")])?;
     assert_eq!(
-        store.state(&sam)?.sources.total(),
+        store.state(&sam, NOW)?.sources.total(),
         1,
         "t2 is never, for Sam's library"
     );
 
-    let lines = store.state(&OWN)?.destinations.lines;
+    let lines = store.state(&OWN, NOW)?.destinations.lines;
     let summary: Vec<(String, DestinationKind, String, Option<Format>)> = lines
         .iter()
         .map(|line| {
@@ -76,7 +76,7 @@ fn an_old_state_file_becomes_ticked_sources_never_keys_and_destinations() -> Tes
                 line.destination.id.0.clone(),
                 line.destination.kind,
                 line.destination.name.clone(),
-                line.format,
+                line.choice.format,
             )
         })
         .collect();
@@ -184,7 +184,7 @@ fn an_old_review_file_becomes_held_songs_and_an_old_queue_becomes_genre_states()
             seen("Artist/Album/Waiting.opus", 10, 5, tags("Waiting")),
         ],
     )?;
-    let genres = store.state(&OWN)?.library.genres;
+    let genres = store.state(&OWN, NOW)?.library.genres;
     assert_eq!(
         (genres.none_found, genres.waiting),
         (1, 1),
@@ -220,5 +220,59 @@ fn a_file_that_cannot_be_read_stops_the_import_and_nothing_is_renamed() -> TestR
     assert!(folder.path().join("review.toml").is_file());
     assert!(!folder.path().join("state.toml.imported").exists());
     assert!(nothing(&store.sources(&OWN)?), "nothing was imported");
+    Ok(())
+}
+
+const REVIEW_LINKS: &str = r#"
+[[held]]
+library = "Sam"
+reason = "no result matched"
+
+[held.song]
+title = "From a link"
+artists = ["Link artist"]
+
+[held.song.source]
+kind = "link"
+item_url = "https://example.test/watch?v=plain"
+video_id = "plain"
+direct = false
+
+[[held]]
+library = "Sam"
+reason = "no result matched"
+
+[held.song]
+title = "From music.youtube.com"
+artists = ["Link artist"]
+
+[held.song.source]
+kind = "link"
+item_url = "https://music.youtube.com/watch?v=abc"
+video_id = "abc"
+direct = true
+"#;
+
+#[test]
+fn an_old_review_file_with_held_link_songs_is_still_imported_into_their_library() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("review.toml"), REVIEW_LINKS)?;
+    let store = Store::open_in_memory()?;
+    store.import_old_files(folder.path())?;
+
+    let sam = LibraryId::Other("Sam".into());
+    let titles: Vec<String> = store
+        .held(&sam, None)?
+        .into_iter()
+        .map(|held| held.song.title)
+        .collect();
+    assert_eq!(titles, ["From a link", "From music.youtube.com"]);
+    let libraries: Vec<String> = store
+        .state(&OWN, NOW)?
+        .libraries
+        .iter()
+        .map(|library| library.name.clone())
+        .collect();
+    assert_eq!(libraries, ["Sam"], "a library the import met is saved");
     Ok(())
 }

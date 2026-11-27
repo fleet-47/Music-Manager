@@ -22,6 +22,22 @@ impl Store {
         })
     }
 
+    /// Saves a library with its name (F12); a library saved again takes the new name.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn save_library(&self, library: &LibraryId, name: &str) -> Result<(), StoreError> {
+        let library = String::from(library.clone());
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO library (id, name) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET name = ?2",
+                params![library, name],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The library chosen for the whole screen: the owner's own until another is chosen.
     ///
     /// # Errors

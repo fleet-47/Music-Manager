@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use sdl_core::{DownloadOutcome, Format, GenreOutcome, ReviewChoice, Stage};
 
-use super::{OWN, TestResult, liked, list, nothing, song};
+use super::{NOW, OWN, TestResult, liked, list, nothing, song};
 use crate::{FileTags, KnownFile, SeenFile, Store};
 
 pub const ROOT: &str = "/music/Me";
@@ -45,12 +45,14 @@ fn a_file_at_the_place_of_a_wanted_held_or_failed_song_makes_it_downloaded() -> 
             candidates: Vec::new(),
             reason: "no result matched".into(),
         },
+        NOW,
     )?;
     store.settle_download(
         &b.id,
         &DownloadOutcome::Failed {
             reason: "network".into(),
         },
+        NOW,
     )?;
 
     store.reconcile(
@@ -63,7 +65,7 @@ fn a_file_at_the_place_of_a_wanted_held_or_failed_song_makes_it_downloaded() -> 
         ],
     )?;
 
-    let state = store.state(&OWN)?;
+    let state = store.state(&OWN, NOW)?;
     assert_eq!(state.sources.counts.downloaded, 3);
     assert_eq!(state.sources.counts.queued, 0);
     assert_eq!(state.library.total(), 3);
@@ -106,7 +108,7 @@ fn a_file_the_store_has_no_song_for_becomes_a_downloaded_song_named_by_no_source
         ],
     )?;
 
-    let state = store.state(&OWN)?;
+    let state = store.state(&OWN, NOW)?;
     assert_eq!(state.library.total(), 2);
     assert_eq!(
         (state.library.genres.has, state.library.genres.waiting),
@@ -129,6 +131,7 @@ fn a_file_carrying_a_songs_id_at_another_path_makes_that_song_follow_the_file() 
             format: Format::Opus,
             has_cover: true,
         },
+        NOW,
     )?;
 
     let carrying = FileTags {
@@ -141,7 +144,11 @@ fn a_file_carrying_a_songs_id_at_another_path_makes_that_song_follow_the_file() 
         &[seen("Moved/Song a.opus", 10, 5, carrying)],
     )?;
 
-    assert_eq!(store.state(&OWN)?.library.total(), 1, "one song, not two");
+    assert_eq!(
+        store.state(&OWN, NOW)?.library.total(),
+        1,
+        "one song, not two"
+    );
     let known: Vec<PathBuf> = store
         .known_files(&OWN)?
         .into_iter()
@@ -167,7 +174,7 @@ fn a_downloaded_song_whose_file_was_not_seen_is_wanted_again_if_named_and_leaves
     list(&store, &OWN, &liked(), &[song("a")])?;
 
     store.reconcile(&OWN, Path::new(ROOT), &[])?;
-    let state = store.state(&OWN)?;
+    let state = store.state(&OWN, NOW)?;
     assert_eq!(state.library.total(), 0);
     assert_eq!(
         state.sources.counts.queued, 1,
@@ -185,7 +192,7 @@ fn a_song_already_none_found_stays_none_found_when_its_file_changed() -> TestRes
         &[seen("Artist/Album/Song c.opus", 10, 5, tags("Song c"))],
     )?;
     for claimed in store.claim(Stage::Genre, 1)? {
-        store.settle_genre(&claimed.id, GenreOutcome::NoneFound)?;
+        store.settle_genre(&claimed.id, GenreOutcome::NoneFound, NOW)?;
     }
     store.reconcile(
         &OWN,
@@ -193,7 +200,7 @@ fn a_song_already_none_found_stays_none_found_when_its_file_changed() -> TestRes
         &[seen("Artist/Album/Song c.opus", 99, 8, tags("Song c"))],
     )?;
 
-    let genres = store.state(&OWN)?.library.genres;
+    let genres = store.state(&OWN, NOW)?.library.genres;
     assert_eq!((genres.none_found, genres.waiting, genres.has), (1, 0, 0));
     assert_eq!(
         store.known_files(&OWN)?.first().map(|file| file.size),
@@ -214,6 +221,7 @@ fn a_choice_for_a_song_no_longer_held_changes_nothing() -> TestResult {
                 candidates: Vec::new(),
                 reason: "no result matched".into(),
             },
+            NOW,
         )?;
     }
     store.reconcile(
@@ -234,7 +242,7 @@ fn a_choice_for_a_song_no_longer_held_changes_nothing() -> TestResult {
     )?;
     store.decide(&b.id, &ReviewChoice::Never)?;
 
-    let state = store.state(&OWN)?;
+    let state = store.state(&OWN, NOW)?;
     assert_eq!(state.sources.counts.downloaded, 2);
     assert_eq!(state.sources.counts.queued, 0);
     assert_eq!(state.library.total(), 2);

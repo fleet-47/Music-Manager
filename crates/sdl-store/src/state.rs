@@ -1,9 +1,12 @@
 //! The state (F11): everything the screen shows, in one read.
 
+use std::sync::Arc;
+
 use rusqlite::Connection;
 use sdl_core::{
-    DestinationsCard, ErrorInfo, LibraryCard, LibraryGenres, LibraryId, LibrarySummary, SongList,
-    SourceCounts, SourceId, SourceLine, SourcesCard, State, WantedSong,
+    DestinationsCard, ErrorInfo, FINISHED_MINUTES, Finished, LibraryCard, LibraryGenres, LibraryId,
+    LibrarySummary, Notice, SongList, SourceCounts, SourceId, SourceLine, SourcesCard, State,
+    WantedSong,
 };
 
 use crate::destinations;
@@ -134,32 +137,69 @@ fn genre_in_hand(conn: &Connection, library: &str) -> Result<Option<WantedSong>,
     }
 }
 
-/// Every library with songs, and its song total.
-fn libraries(conn: &Connection) -> Result<Vec<LibrarySummary>, StoreError> {
+/// Every saved library with its name and song total, and whether its folder was found.
+fn libraries(conn: &Connection, found: &[String]) -> Result<Vec<LibrarySummary>, StoreError> {
     let mut query = conn.prepare(
-        "SELECT library, COUNT(*) FROM song WHERE state = 'downloaded'
-         GROUP BY library ORDER BY library",
+        "SELECT library.id, library.name,
+                (SELECT COUNT(*) FROM song WHERE song.library = library.id
+                                             AND song.state = 'downloaded')
+         FROM library ORDER BY library.id",
     )?;
-    let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, unsigned(row, 1)?)))?;
-    let mut found = Vec::new();
+    let rows = query.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            unsigned(row, 2)?,
+        ))
+    })?;
+    let mut summaries = Vec::new();
     for row in rows {
-        let (name, songs) = row?;
-        found.push(LibrarySummary {
-            id: LibraryId::from(name.clone()),
+        let (id, name, songs) = row?;
+        summaries.push(LibrarySummary {
+            reachable: found.contains(&id),
+            id: LibraryId::from(id),
             name,
             songs,
         });
     }
-    Ok(found)
+    Ok(summaries)
+}
+
+/// The songs of `kind` settled in each of the last [`FINISHED_MINUTES`] minutes before `now`,
+/// oldest first; empty when none were.
+fn finished(conn: &Connection, kind: &str, now: u64) -> Result<Finished, StoreError> {
+    let mut counts = [0_u32; FINISHED_MINUTES];
+    let mut query = conn.prepare("SELECT at FROM settled WHERE kind = ?1")?;
+    let times = query.query_map([kind], |row| unsigned(row, 0))?;
+    for at in times {
+        let at = at?;
+        let minutes_ago = usize::try_from(now.saturating_sub(at) / 60).unwrap_or(usize::MAX);
+        if let Some(slot) = FINISHED_MINUTES
+            .checked_sub(minutes_ago.saturating_add(1))
+            .and_then(|index| counts.get_mut(index))
+        {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    Ok(Finished {
+        per_minute: if counts.iter().any(|count| *count > 0) {
+            Arc::from(counts.as_slice())
+        } else {
+            Arc::from([])
+        },
+    })
 }
 
 /// The notices, oldest first.
-fn notices(conn: &Connection) -> Result<Vec<ErrorInfo>, StoreError> {
-    let mut query = conn.prepare("SELECT message, advice FROM notice ORDER BY n")?;
+fn notices(conn: &Connection) -> Result<Vec<Notice>, StoreError> {
+    let mut query = conn.prepare("SELECT n, message, advice FROM notice ORDER BY n")?;
     let rows = query.query_map([], |row| {
-        Ok(ErrorInfo {
-            message: row.get(0)?,
-            advice: row.get(1)?,
+        Ok(Notice {
+            id: unsigned(row, 0)?,
+            info: ErrorInfo {
+                message: row.get(1)?,
+                advice: row.get(2)?,
+            },
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -187,7 +227,7 @@ impl Store {
     ///
     /// # Errors
     /// SQLite refused.
-    pub fn state(&self, library: &LibraryId) -> Result<State, StoreError> {
+    pub fn state(&self, library: &LibraryId, now: u64) -> Result<State, StoreError> {
         self.with(|conn| {
             let key = String::from(library.clone());
             let session = session::read(conn)?;
@@ -198,35 +238,40 @@ impl Store {
                     .iter()
                     .find(|device| device.id() == line.destination.id.0);
                 line.plugged_in = seen.is_some();
-                line.free_bytes = seen
-                    .filter(|device| device.not_mounted.is_none())
-                    .map(|device| device.free_bytes);
+                if let Some(device) = seen.filter(|device| device.not_mounted.is_none()) {
+                    line.free_bytes = Some(device.free_bytes);
+                    line.size_bytes = device.size_bytes;
+                }
             }
             let genres = genres(conn, &key)?;
             Ok(State {
                 chosen: library.clone(),
-                libraries: libraries(conn)?.into(),
+                libraries: libraries(conn, &session.libraries_found)?.into(),
                 players: session.players.into(),
                 sources: SourcesCard {
                     counts: source_counts(conn, &key)?,
                     lines: source_lines(conn, &key)?.into(),
                     in_hand: in_hand(conn, &key)?,
                     downloads_paused: session.downloads_paused,
+                    finished: finished(conn, "download", now)?,
                 },
                 library: LibraryCard {
                     genres,
                     in_hand: genre_in_hand(conn, &key)?,
+                    finished: finished(conn, "genre", now)?,
                 },
                 destinations: DestinationsCard {
                     lines: lines.into(),
                     waiting_for_genre: genres.waiting,
                     sync_out_running: session.sync_out_running,
+                    finished: finished(conn, "written", now)?,
                 },
                 tools: session.tools,
                 sources_form: session.sources_form,
                 destinations_form: session.destinations_form,
                 songs_open: songs_open(conn, &key, session.songs_open)?,
                 eject: session.eject,
+                ejecting: session.ejecting,
                 notices: notices(conn)?,
             })
         })

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-pub use destinations::Holds;
+pub use destinations::{DiskSpace, Holds};
 pub use error::StoreError;
 pub use listing::Listing;
 pub use reconcile::{FileTags, KnownFile, SeenFile};

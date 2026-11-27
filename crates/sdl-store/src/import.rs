@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Transaction, params};
 use sdl_core::{
     Candidate, Destination, DestinationChoice, Format, LIKED_SONGS_ID, LIKED_SONGS_NAME, LibraryId,
-    Quality, Selection, Source, SourceId, SourceKind, WantedSong,
+    Quality, Route, Selection, SongSource, Source, SourceId, SourceKind, WantedSong,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::claims::route_text;
 use crate::listing::known_or_new_song;
 use crate::review::CandidateRow;
 use crate::{Store, StoreError};
@@ -76,7 +77,9 @@ struct OldState {
 struct OldHeld {
     #[serde(default)]
     library: LibraryId,
-    song: WantedSong,
+    /// A `WantedSong` as the old file wrote it, which may carry a `direct` flag the new song
+    /// no longer has.
+    song: toml::Value,
     #[serde(default)]
     from: Vec<String>,
     #[serde(default)]
@@ -166,6 +169,7 @@ impl Store {
         let state = read::<OldState>(&state_path)?;
         let review = read::<OldReview>(&review_path)?;
         let queue = read::<OldQueue>(&queue_path)?;
+        self.save_met_libraries(state.as_ref(), review.as_ref(), queue.as_ref())?;
         if let Some(state) = &state {
             self.import_state(state)?;
         }
@@ -187,6 +191,51 @@ impl Store {
         Ok(())
     }
 
+    /// Saves each library other than the owner's that the old files name, by its name; the
+    /// owner's is saved at start.
+    fn save_met_libraries(
+        &self,
+        state: Option<&OldState>,
+        review: Option<&OldReview>,
+        queue: Option<&OldQueue>,
+    ) -> Result<(), StoreError> {
+        let mut met: Vec<&LibraryId> = Vec::new();
+        if let Some(state) = state {
+            met.extend(
+                state
+                    .devices
+                    .values()
+                    .filter_map(|device| device.last_synced.as_ref()),
+            );
+            met.extend(state.convert.iter().map(|convert| &convert.library));
+            met.extend(state.never.iter().filter_map(|never| match never {
+                OldNever::Entry { library, .. } => Some(library),
+                OldNever::Key(_) => None,
+            }));
+        }
+        met.extend(
+            review
+                .iter()
+                .flat_map(|review| review.held.iter().map(|held| &held.library)),
+        );
+        met.extend(
+            queue
+                .iter()
+                .flat_map(|queue| queue.pending.iter().map(|song| &song.library)),
+        );
+        self.with(|conn| {
+            for library in met {
+                if let LibraryId::Other(name) = library {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO library (id, name) VALUES (?1, ?1)",
+                        [name],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn import_state(&self, state: &OldState) -> Result<(), StoreError> {
         let ticked: Vec<Source> = state
             .ticked_lists
@@ -197,12 +246,14 @@ impl Store {
                         id: SourceId(id.clone()),
                         kind: SourceKind::Liked,
                         name: LIKED_SONGS_NAME.to_owned(),
+                        address: None,
                     }
                 } else {
                     Source {
                         id: SourceId(id.clone()),
                         kind: SourceKind::SpotifyPlaylist,
                         name: id.clone(),
+                        address: None,
                     }
                 }
             })
@@ -231,7 +282,7 @@ impl Store {
                 quality: device.quality,
                 keep_cover: device.keep_cover,
             };
-            self.remember_destination(&destination, &choice, device.last_synced.as_ref())?;
+            self.remember_destination(&destination, &choice, device.last_synced.as_ref(), None)?;
         }
         if let Some(convert) = &state.convert {
             let destination = Destination::folder(&expand_home(&convert.destination));
@@ -245,7 +296,7 @@ impl Store {
                 quality: convert.quality,
                 keep_cover: convert.keep_cover,
             };
-            self.remember_destination(&destination, &choice, Some(&convert.library))?;
+            self.remember_destination(&destination, &choice, Some(&convert.library), None)?;
         }
         Ok(())
     }
@@ -266,15 +317,40 @@ impl Store {
             let tx = conn.transaction()?;
             for held in &review.held {
                 let library = String::from(held.library.clone());
-                let n = known_or_new_song(&tx, &library, &held.song)?;
+                let song: WantedSong =
+                    held.song
+                        .clone()
+                        .try_into()
+                        .map_err(|error| StoreError::File {
+                            path: "review.toml".to_owned(),
+                            message: format!("{error}"),
+                        })?;
+                let n = known_or_new_song(&tx, &library, &song)?;
+                // Only an old direct `music.youtube.com` item carried a route of its own: its
+                // address. Every other held song keeps the search.
+                let direct = held
+                    .song
+                    .get("source")
+                    .and_then(|source| source.get("direct"))
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(false);
+                let route = match (&song.source, direct) {
+                    (SongSource::Link { item_url, .. }, true) => route_text(&Route::Link {
+                        url: item_url.clone(),
+                    }),
+                    _ => route_text(&Route::Search),
+                };
                 tx.execute(
-                    "UPDATE song SET state = 'held', reason = ?2, candidates = ?3 WHERE n = ?1",
+                    "UPDATE song SET state = 'held', reason = ?2, candidates = ?3,
+                            route_kind = ?4, route_url = ?5 WHERE n = ?1",
                     params![
                         n,
                         held.reason,
                         toml::to_string(&CandidateRow {
                             candidates: held.candidates.clone()
-                        })?
+                        })?,
+                        route.0,
+                        route.1
                     ],
                 )?;
                 for source in held_sources(&tx, &library, held)? {

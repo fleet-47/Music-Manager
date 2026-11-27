@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sdl_core::{
-    DestinationsForm, Device, ErrorInfo, InstallOutcome, ListChoice, PlanStatus, PlanSummary,
-    SignInState, SourceId, SourcesForm, Tool, ToolsStatus,
+    DestinationsForm, Device, ErrorInfo, InstallOutcome, LibraryId, ListChoice, PlanStatus,
+    PlanSummary, SignInState, SourceId, SourcesForm, Tool, ToolsStatus,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::sql::signed;
 use crate::{Store, StoreError};
 
 /// Which songs an open Review or attention list shows.
@@ -41,6 +42,10 @@ pub enum Session {
     Tools(ToolsStatus),
     /// Whether a sync out runs.
     SyncOutRunning(bool),
+    /// Whether an eject runs.
+    Ejecting(bool),
+    /// The libraries whose folders were found at start.
+    LibrariesFound(Vec<LibraryId>),
 }
 
 /// What the session holds, as the state needs it.
@@ -53,6 +58,8 @@ pub(crate) struct SessionRead {
     pub(crate) players: Vec<Device>,
     pub(crate) tools: ToolsStatus,
     pub(crate) sync_out_running: bool,
+    pub(crate) ejecting: bool,
+    pub(crate) libraries_found: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +68,7 @@ struct DeviceRow {
     mount_point: String,
     volume_uuid: Option<String>,
     free_bytes: u64,
+    size_bytes: Option<u64>,
     disk_image: bool,
     not_mounted: Option<String>,
 }
@@ -72,6 +80,7 @@ impl From<&Device> for DeviceRow {
             mount_point: device.mount_point.to_string_lossy().into_owned(),
             volume_uuid: device.volume_uuid.clone(),
             free_bytes: device.free_bytes,
+            size_bytes: device.size_bytes,
             disk_image: device.disk_image,
             not_mounted: device.not_mounted.clone(),
         }
@@ -85,6 +94,7 @@ impl From<DeviceRow> for Device {
             mount_point: PathBuf::from(row.mount_point),
             volume_uuid: row.volume_uuid,
             free_bytes: row.free_bytes,
+            size_bytes: row.size_bytes,
             disk_image: row.disk_image,
             not_mounted: row.not_mounted,
         }
@@ -94,6 +104,11 @@ impl From<DeviceRow> for Device {
 #[derive(Serialize, Deserialize)]
 struct DevicesRow {
     devices: Vec<DeviceRow>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FoundRow {
+    libraries: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +122,7 @@ struct ListRow {
 struct SourcesFormRow {
     sign_in: String,
     lists: Vec<ListRow>,
+    folders: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,10 +148,12 @@ struct ToolsRow {
     missing: Vec<String>,
     not_on_path_yet: bool,
     failed: Option<String>,
+    installing: bool,
 }
 
 const fn sign_in_text(state: &SignInState) -> &'static str {
     match state {
+        SignInState::Checking => "checking",
         SignInState::NeedsBrowser => "needs_browser",
         SignInState::WaitingForBrowser => "waiting_for_browser",
         SignInState::SignedIn => "signed_in",
@@ -144,6 +162,7 @@ const fn sign_in_text(state: &SignInState) -> &'static str {
 
 fn sign_in_of_text(text: &str) -> SignInState {
     match text {
+        "checking" => SignInState::Checking,
         "needs_browser" => SignInState::NeedsBrowser,
         "waiting_for_browser" => SignInState::WaitingForBrowser,
         _ => SignInState::SignedIn,
@@ -234,16 +253,14 @@ impl Store {
         })
     }
 
-    /// Dismisses the oldest notice, the one shown.
+    /// Dismisses the notice with this number ([`sdl_core::Notice::id`]); a number that is not
+    /// there changes nothing.
     ///
     /// # Errors
     /// SQLite refused.
-    pub fn dismiss_notice(&self) -> Result<(), StoreError> {
+    pub fn dismiss_notice(&self, id: u64) -> Result<(), StoreError> {
         self.with(|conn| {
-            conn.execute(
-                "DELETE FROM notice WHERE n = (SELECT MIN(n) FROM notice)",
-                [],
-            )?;
+            conn.execute("DELETE FROM notice WHERE n = ?1", [signed(id)])?;
             Ok(())
         })
     }
@@ -256,6 +273,13 @@ impl Store {
         let (key, value) = match piece {
             Session::DownloadsPaused(paused) => ("paused", flag(paused)),
             Session::SyncOutRunning(running) => ("sync_out", flag(running)),
+            Session::Ejecting(running) => ("ejecting", flag(running)),
+            Session::LibrariesFound(libraries) => (
+                "libraries_found",
+                Some(toml::to_string(&FoundRow {
+                    libraries: libraries.into_iter().map(String::from).collect(),
+                })?),
+            ),
             Session::SongsOpen(open) => ("songs_open", open.as_ref().map(songs_open_text)),
             Session::SourcesForm(form) => (
                 "sources_form",
@@ -271,6 +295,7 @@ impl Store {
                                 count: list.count,
                             })
                             .collect(),
+                        folders: form.folders.to_vec(),
                     })
                 })
                 .transpose()?,
@@ -329,6 +354,7 @@ impl Store {
                                 Some(InstallOutcome::Failed(said)) => Some(said.clone()),
                                 _ => None,
                             },
+                            installing: tools.installing,
                         })
                     })
                     .transpose()?,
@@ -352,6 +378,7 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
             })
             .collect::<Vec<_>>()
             .into(),
+        folders: Arc::from(row.folders),
     });
     let destinations_form =
         get_toml::<DestinationsFormRow>(conn, "destinations_form")?.map(|row| DestinationsForm {
@@ -384,6 +411,7 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
                 (true, None) => Some(InstallOutcome::NotOnPathYet),
                 (false, None) => None,
             },
+            installing: row.installing,
         });
     Ok(SessionRead {
         downloads_paused: get(conn, "paused")?.is_some(),
@@ -396,5 +424,9 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
             .unwrap_or_default(),
         tools,
         sync_out_running: get(conn, "sync_out")?.is_some(),
+        ejecting: get(conn, "ejecting")?.is_some(),
+        libraries_found: get_toml::<FoundRow>(conn, "libraries_found")?
+            .map(|row| row.libraries)
+            .unwrap_or_default(),
     })
 }

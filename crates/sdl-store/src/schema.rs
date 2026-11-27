@@ -10,6 +10,8 @@ use crate::StoreError;
 const DURABLE: &str = "
 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
+CREATE TABLE library (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+
 CREATE TABLE source (
     library TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -17,6 +19,7 @@ CREATE TABLE source (
     name TEXT NOT NULL,
     ticked INTEGER NOT NULL DEFAULT 1,
     file_name TEXT,
+    address TEXT,
     last_sync INTEGER,
     list_round INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (library, id)
@@ -35,6 +38,7 @@ CREATE TABLE song (
     candidates TEXT,
     route_kind TEXT,
     route_url TEXT,
+    decided INTEGER NOT NULL DEFAULT 0,
     path TEXT,
     format TEXT,
     size INTEGER,
@@ -70,6 +74,8 @@ CREATE TABLE destination (
     name TEXT NOT NULL,
     choice TEXT NOT NULL,
     library TEXT,
+    free_bytes INTEGER,
+    size_bytes INTEGER,
     last_sync INTEGER,
     last_scan INTEGER
 );
@@ -87,6 +93,7 @@ const SESSION: &str = "
 CREATE TEMP TABLE in_hand (song INTEGER PRIMARY KEY, stage TEXT NOT NULL);
 CREATE TEMP TABLE listing (library TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (library, source));
 CREATE TEMP TABLE session (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TEMP TABLE settled (kind TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TEMP TABLE notice (n INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL, advice TEXT NOT NULL);
 ";
 

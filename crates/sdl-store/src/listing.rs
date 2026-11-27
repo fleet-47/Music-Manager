@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use sdl_core::{Entry, Library, LibraryId, Page, Place, Source, SourceKind, WantedSong};
 use uuid::Uuid;
 
+use crate::claims::route_text;
 use crate::sources::save_source;
 use crate::sql::signed;
 use crate::{Store, StoreError};
@@ -33,10 +34,8 @@ pub(crate) fn kind_of_text(text: &str) -> SourceKind {
 
 /// A song's place as text, relative to its library and without an extension.
 pub(crate) fn place_of(song: &WantedSong) -> String {
-    let place = Place::of(&Library::at("", std::path::Path::new(""), true), song);
-    place
-        .dir()
-        .join(place.stem())
+    Place::of(&Library::at("", std::path::Path::new(""), true), song)
+        .relative_stem()
         .to_string_lossy()
         .into_owned()
 }
@@ -49,6 +48,7 @@ pub struct Listing {
     source: String,
     round: i64,
     next_position: i64,
+    collected: bool,
     finished: bool,
 }
 
@@ -88,6 +88,7 @@ impl Store {
             source: source.id.0.clone(),
             round,
             next_position: 0,
+            collected: source.kind.is_collected(),
             finished: false,
         })
     }
@@ -115,7 +116,18 @@ impl Listing {
                     continue;
                 }
                 let song_n = match entry {
-                    Entry::Wanted(song) => Some(known_or_new_song(&tx, &self.library, song)?),
+                    Entry::Wanted { song, route } => {
+                        let n = known_or_new_song(&tx, &self.library, song)?;
+                        // Kept with the song while it is wanted; a failed song is wanted
+                        // again below, so it takes the route as well.
+                        let (kind, url) = route_text(route);
+                        tx.execute(
+                            "UPDATE song SET route_kind = ?2, route_url = ?3
+                             WHERE n = ?1 AND state IN ('wanted', 'failed')",
+                            params![n, kind, url],
+                        )?;
+                        Some(n)
+                    }
                     Entry::Delivered(key) => tx
                         .query_row(
                             "SELECT song FROM song_key WHERE library = ?1 AND key = ?2",
@@ -152,10 +164,13 @@ impl Listing {
     /// # Errors
     /// SQLite refused.
     pub fn finish(mut self, at: u64) -> Result<(), StoreError> {
-        self.finished = true;
-        self.store.with(|conn| {
+        // `finished` is set only once the commit went through: on any other path out of this
+        // call the listing is dropped unfinished and its being-listed mark is cleared there.
+        let committed = self.store.with(|conn| {
             let tx = conn.transaction()?;
-            drop_unlisted(&tx, &self.library, &self.source, self.round)?;
+            if !self.collected {
+                drop_unlisted(&tx, &self.library, &self.source, self.round)?;
+            }
             tx.execute(
                 "UPDATE source SET last_sync = ?3 WHERE library = ?1 AND id = ?2",
                 params![self.library, self.source, signed(at)],
@@ -166,7 +181,9 @@ impl Listing {
             )?;
             tx.commit()?;
             Ok(())
-        })
+        });
+        self.finished = committed.is_ok();
+        committed
     }
 }
 
@@ -216,7 +233,7 @@ fn drop_unlisted(
     )?;
     for song in dropped {
         let needed: bool = tx.query_row(
-            "SELECT state = 'downloaded' OR route_kind IS NOT NULL
+            "SELECT state = 'downloaded' OR decided = 1
                     OR EXISTS (SELECT 1 FROM membership WHERE song = song.n)
              FROM song WHERE n = ?1",
             [song],
