@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Attention, Destination, DestinationChoice, Device, ErrorInfo, HeldSong, LibraryId, ListChoice,
+    Attention, Destination, DestinationChoice, Device, HeldSong, LibraryId, ListChoice, Notice,
     PlanSummary, SignInState, SourceId, SourceKind, WantedSong,
 };
 
@@ -299,5 +299,5 @@ pub struct State {
     /// Whether an eject runs now.
     pub ejecting: bool,
     /// The notices, oldest first.
-    pub notices: Vec<ErrorInfo>,
+    pub notices: Vec<Notice>,
 }

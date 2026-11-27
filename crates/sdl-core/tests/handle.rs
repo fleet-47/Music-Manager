@@ -1,7 +1,7 @@
 //! The handle between the screen and the pipeline (F11): a sender of commands and a watch
 //! receiver of the state, nothing else.
 
-use sdl_core::{Command, ErrorInfo, State, connect};
+use sdl_core::{Command, ErrorInfo, Notice, State, connect};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -21,9 +21,12 @@ async fn a_state_the_pipeline_publishes_is_the_one_the_screen_then_holds() -> Te
     let (mut screen, pipeline) = connect();
     assert_eq!(*screen.state.borrow(), State::default());
     let published = State {
-        notices: vec![ErrorInfo {
-            message: "Spotify asks to wait".into(),
-            advice: "Try again in 40 s.".into(),
+        notices: vec![Notice {
+            id: 1,
+            info: ErrorInfo {
+                message: "Spotify asks to wait".into(),
+                advice: "Try again in 40 s.".into(),
+            },
         }],
         ..State::default()
     };

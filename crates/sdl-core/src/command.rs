@@ -78,8 +78,8 @@ pub enum Command {
     Eject(Device),
     /// Keep the offered player mounted.
     KeepMounted,
-    /// Dismiss the oldest notice.
-    DismissNotice,
+    /// Dismiss the notice with this number ([`crate::Notice::id`]).
+    DismissNotice(u64),
     /// Install the missing tools.
     InstallTools,
     /// Quit.

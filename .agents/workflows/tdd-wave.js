@@ -295,9 +295,12 @@ async function build(lane) {
     gate = result.gate
     if (result.revision) revision = result.revision.trim()
     const notGreen = result.slices.filter(s => !s.green)
-    if (notGreen.length || !result.gate.passed || result.gate.warnings) {
-      log(`${lane.name}: builder ${i + 1} left ${notGreen.length} slice(s) not green, gate passed=${result.gate.passed}, warnings=${result.gate.warnings}; later slices are not started.`)
-      return { done, files: [...files], questions, gate, stopped: 'a slice is not green or the gate did not pass clean' }
+    // A slice left undone while the gate passes is a slice blocked on a question (the contract
+    // lacks something): it is reported, and the lane and those waiting on it go on.
+    if (notGreen.length) log(`${lane.name}: builder ${i + 1} left ${notGreen.length} slice(s) not green: ${notGreen.map(s => s.slice.slice(0, 60)).join(' | ')}`)
+    if (!result.gate.passed || result.gate.warnings) {
+      log(`${lane.name}: builder ${i + 1}'s gate passed=${result.gate.passed}, warnings=${result.gate.warnings}; later slices are not started.`)
+      return { done, files: [...files], questions, gate, stopped: 'the gate did not pass clean' }
     }
   }
   if (!revision) log(`${lane.name}: built and gated, but its builder returned no revision; the review reads its uncommitted changes.`)
@@ -306,7 +309,8 @@ async function build(lane) {
 
 async function review(built, lane) {
   // A lane that did not finish building is not reviewed: what is missing is already known.
-  if (built.stopped || !built.files.length) return { ...built, findings: [], reviewed: false }
+  // args.review === false: a run with no per-lane review, only the red-team pass at the end.
+  if (built.stopped || !built.files.length || wave.review === false) return { ...built, findings: [], reviewed: false }
   const report = await agent(reviewPrompt(lane, built), {
     label: `review:${lane.name}`,
     phase: 'Review',
@@ -408,7 +412,7 @@ if (wave.base) {
     `The build contract is ${SPEC} and the modules and what may talk to what are in .fleet/docs/architecture/architecture.ts. Read both first: here they are what you judge against.`,
     NOTES ? `Repo facts:\n${NOTES}` : '',
     unfinished ? `${unfinished} of ${lanes.length} lanes did not finish, so parts of the contract are not built. Say which in "not_covered"; do not report each missing behaviour as a finding.` : '',
-    'Each lane has already been reviewed by itself. Look for what a lane-by-lane review cannot see: where two crates disagree about a shared type or about who does what; a rule of the contract that no crate upholds or that two uphold differently; a path by which data is lost, half-written or duplicated across a crate edge, a restart or a cancel; state the screen shows that does not come from the store; a module that reports progress or knows something the architecture says it must never know; a second pathway for a behaviour that should have one; a test that would pass with the behaviour broken.',
+    (wave.review === false ? 'No lane has been reviewed by itself: this is the only review.' : 'Each lane has already been reviewed by itself.') + ' Look for what a lane-by-lane review cannot see: where two crates disagree about a shared type or about who does what; a rule of the contract that no crate upholds or that two uphold differently; a path by which data is lost, half-written or duplicated across a crate edge, a restart or a cancel; state the screen shows that does not come from the store; a module that reports progress or knows something the architecture says it must never know; a second pathway for a behaviour that should have one; a test that would pass with the behaviour broken.',
     `Answer these as well, in order:\n${QUESTIONS.map((q, i) => `${i + 1}. ${q}`).join('\n')}`,
     'A finding needs a file, a line, a one-sentence statement of the defect, and a scenario: the concrete inputs or sequence of events and the wrong result that follows. Report nothing you have not traced in the code, and no style or wishes. In "verdict", say in a few plain sentences whether this is fit to be tried live by its owner and what stands in the way. In "not_covered", say what you did not read.',
   ].filter(Boolean).join('\n\n'), { label: 'red-team: the whole rebuild', phase: 'Red team', model: 'opus', schema: RED_TEAM_SCHEMA })

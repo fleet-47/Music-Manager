@@ -44,6 +44,16 @@ pub struct ErrorInfo {
     pub advice: String,
 }
 
+/// A notice as the state holds it: the store numbers each one when it is added, so the screen
+/// can say which one it dismisses and never mistakes a newer notice for the one it closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The notice's number: unique for this run of the app, rising with each notice added.
+    pub id: u64,
+    /// What went wrong and what to do.
+    pub info: ErrorInfo,
+}
+
 /// The plan of a sync out to a destination, shown in the Destinations form's summary line before the owner
 /// starts it: `N files, X GB to copy · M already there · Y GB free on <device>`. When
 /// [`PlanSummary::can_start`] is false the summary says why in plain words and Enter is unavailable;

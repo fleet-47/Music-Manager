@@ -389,7 +389,8 @@ report it; do not substitute another crate or hand-write the capability.
   - while the Destinations form is open: the playlists, a player's folders, the plan or that it
     is being worked out;
   - while Review or the attention list is open: its songs;
-  - the eject offer; the notices, oldest first.
+  - the eject offer; the notices, oldest first, each with the number the store gave it, which
+    is what a dismiss names.
   Large lists inside it are shared, not copied.
 - The runner publishes the state after every change to the store, at most one read at a time:
   changes arriving meanwhile cause one more. While a stage finished a song in the last 30
