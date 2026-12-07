@@ -959,6 +959,7 @@ async fn a_library_whose_folder_is_missing_is_not_reconciled_and_a_notice_names_
     let mut listing = store.begin_listing(&ghost, &liked)?;
     listing.add_page(&page(&[("s1", "A")]))?;
     listing.finish(1)?;
+    store.set_session(Session::LibrariesFound(vec![ghost.clone()]))?;
     for claimed in store.claim(Stage::Download, 1)? {
         store.settle_download(
             &claimed.id,
@@ -1419,6 +1420,7 @@ async fn starting_a_sync_saves_the_ticks_of_the_listed_sources_only() -> TestRes
 fn library_with_two_songs(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     let store = Store::open_in_memory()?;
     store.save_library(&LibraryId::Own, "Me")?;
+    store.set_session(Session::LibrariesFound(vec![LibraryId::Own]))?;
     let liked = Source {
         id: SourceId("liked-songs".to_owned()),
         kind: SourceKind::Liked,
@@ -1485,8 +1487,7 @@ fn answer(folder: &Path, choice: DestinationChoice) -> Command {
 }
 
 #[tokio::test]
-async fn saying_what_is_on_show_remembers_the_choices_works_out_the_plan_and_records_what_is_there()
--> TestResult {
+async fn saying_what_is_on_show_works_out_the_plan_counting_what_is_already_there() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = library_with_two_songs(root.path())?;
     let out = tempfile::tempdir()?;
@@ -1516,22 +1517,11 @@ async fn saying_what_is_on_show_remembers_the_choices_works_out_the_plan_and_rec
             bytes: 5,
             estimated: false,
             already: 1,
+            missing: 0,
             free_bytes: None,
             refusal: None,
         }))
     );
-    let state = wait_for(&mut screen, |state| {
-        state
-            .destinations
-            .lines
-            .first()
-            .is_some_and(|line| line.songs_there == 1)
-    })
-    .await?;
-    let line = &state.destinations.lines[0];
-    assert_eq!(line.destination, Destination::folder(out.path()));
-    assert_eq!((line.songs_in_selection, line.songs_there), (2, 1));
-    assert_eq!(line.choice, choice);
     Ok(())
 }
 
@@ -1542,6 +1532,8 @@ async fn start_begins_the_sync_out_one_per_destination_and_the_state_follows_it(
     let out = tempfile::tempdir()?;
     let (_runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
     screen.commands.send(Command::OpenDestinations)?;
+    // The form is made on a blocking thread; an answer sent before it is open has no form to go in.
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
     screen
         .commands
         .send(answer(out.path(), DestinationChoice::default()))?;
@@ -1618,6 +1610,7 @@ async fn a_player_that_is_not_mounted_is_mounted_first_and_then_planned() -> Tes
             bytes: 10,
             estimated: false,
             already: 0,
+            missing: 0,
             free_bytes: Some(1_000),
             refusal: None,
         }))
@@ -1631,6 +1624,7 @@ async fn review_and_the_attention_list_open_and_close_in_the_state_and_applied_c
     let root = tempfile::tempdir()?;
     std::fs::create_dir_all(root.path().join("Me"))?;
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![LibraryId::Own]))?;
     let liked = Source {
         id: SourceId("liked-songs".to_owned()),
         kind: SourceKind::Liked,
@@ -1997,5 +1991,162 @@ async fn asking_for_genres_again_makes_the_none_found_songs_wait_and_the_genre_s
     assert_eq!(state.library.genres.has, 0);
     screen.commands.send(Command::AskGenresAgain)?;
     wait_for(&mut screen, |state| state.library.genres.has == 2).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn showing_destinations_and_cancelling_the_form_leaves_the_destination_lines_as_they_were()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = library_with_two_songs(root.path())?;
+    let (_runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
+    screen.commands.send(Command::OpenDestinations)?;
+    let before = wait_for(&mut screen, |state| state.destinations_form.is_some())
+        .await?
+        .destinations;
+    for _ in 0..3 {
+        let out = tempfile::tempdir()?;
+        screen
+            .commands
+            .send(answer(out.path(), DestinationChoice::default()))?;
+        wait_for(&mut screen, |state| {
+            state
+                .destinations_form
+                .as_ref()
+                .is_some_and(|form| matches!(form.plan, Some(PlanStatus::Ready(_))))
+        })
+        .await?;
+        screen.commands.send(Command::CloseDestinations)?;
+        wait_for(&mut screen, |state| state.destinations_form.is_none()).await?;
+        screen.commands.send(Command::OpenDestinations)?;
+        wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
+    }
+    screen.commands.send(Command::CloseDestinations)?;
+    let after = wait_for(&mut screen, |state| state.destinations_form.is_none())
+        .await?
+        .destinations;
+    assert_eq!(after.lines, before.lines);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chosen_song_whose_library_file_is_gone_is_counted_in_the_plan_and_start_is_possible()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = library_with_two_songs(root.path())?;
+    let out = tempfile::tempdir()?;
+    let (_runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
+    // A command is answered only once the start is through, so the file goes after it.
+    screen.commands.send(Command::OpenDestinations)?;
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
+    std::fs::remove_file(root.path().join("Me/Band/Record/B.opus"))?;
+    screen
+        .commands
+        .send(answer(out.path(), DestinationChoice::default()))?;
+    let state = wait_for(&mut screen, |state| {
+        state
+            .destinations_form
+            .as_ref()
+            .is_some_and(|form| matches!(form.plan, Some(PlanStatus::Ready(_))))
+    })
+    .await?;
+    let Some(PlanStatus::Ready(summary)) = state.destinations_form.and_then(|form| form.plan)
+    else {
+        return Err("no ready plan".into());
+    };
+    assert_eq!((summary.files, summary.missing), (1, 1));
+    assert!(summary.can_start());
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_stage_works_on_a_library_that_was_not_found_while_another_is_chosen_and_downloading()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("Me"))?;
+    let store = Store::open_in_memory()?;
+    store.save_library(&LibraryId::Own, "Me")?;
+    let ana = LibraryId::Other("Ana".to_owned());
+    store.save_library(&ana, "Ana")?;
+    store.set_session(Session::LibrariesFound(vec![ana.clone()]))?;
+    let liked = Source {
+        id: SourceId("liked-songs".to_owned()),
+        kind: SourceKind::Liked,
+        name: "Liked Songs".to_owned(),
+        address: None,
+    };
+    let mut listing = store.begin_listing(&ana, &liked)?;
+    listing.add_page(&page(&[("a1", "Waiting"), ("a2", "Wanted")]))?;
+    listing.finish(1)?;
+    // Ana's first song is downloaded and waits for its genre; the second stays wanted.
+    for claimed in store.claim(Stage::Download, 1)? {
+        store.settle_download(
+            &claimed.id,
+            &DownloadOutcome::Landed {
+                path: root.path().join("Ana/Band/Record/Waiting.opus"),
+                format: sdl_core::Format::Opus,
+                has_cover: false,
+            },
+            2,
+        )?;
+    }
+    let titles: Arc<Mutex<Vec<String>>> = Arc::default();
+    let genres = Arc::new(AtomicUsize::new(0));
+    let recording = Jobs {
+        download: {
+            let titles = Arc::clone(&titles);
+            Arc::new(move |claimed| {
+                titles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(claimed.song.title.clone());
+                Box::pin(std::future::pending())
+            })
+        },
+        enrich: {
+            let genres = Arc::clone(&genres);
+            Arc::new(move |_claimed, _file| {
+                genres.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { GenreOutcome::Found })
+            })
+        },
+    };
+    let stand = Stand::new().link(
+        "https://soundcloud.com/a/1",
+        LinkKind::Song,
+        vec![Page {
+            entries: vec![link_song("https://soundcloud.com/a/1", "One")],
+            unreadable: 0,
+        }],
+    );
+    let (_runner, mut screen, _store) =
+        start_full(root.path(), store, None, stand, recording).await?;
+    wait_for(&mut screen, |state| state.notices.len() == 1).await?;
+    screen.commands.send(Command::AddLinks(vec![
+        "https://soundcloud.com/a/1".to_owned(),
+    ]))?;
+    screen.commands.send(Command::ResumeDownloads)?;
+    let waited = async {
+        loop {
+            if !titles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), waited)
+        .await
+        .map_err(|_| "no download started for the chosen library")?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        *titles.lock().unwrap_or_else(PoisonError::into_inner),
+        ["One".to_owned()]
+    );
+    assert_eq!(genres.load(Ordering::SeqCst), 0);
+    assert!(!root.path().join("Ana").exists());
     Ok(())
 }

@@ -112,6 +112,7 @@ impl Queue for SyncQueue {
 pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd {
     let sync = Arc::new(args.sync);
     let files = sync.files().to_vec();
+    let nothing_to_write = files.is_empty();
     let queue = Arc::new(SyncQueue {
         progress: Mutex::new(Progress {
             remaining: files.len(),
@@ -125,6 +126,21 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
         changed: Arc::clone(&args.changed),
         done: Notify::new(),
     });
+    if nothing_to_write {
+        // Only playlists: the sync is already done.
+        queue.done.notify_one();
+    }
+    let mut notices: Vec<ErrorInfo> = Vec::new();
+    notices.extend(
+        remember(
+            &args.store,
+            &args.destination,
+            &args.choice,
+            &args.library,
+            args.space,
+        )
+        .await,
+    );
     let ended = drive(
         &sync,
         &queue,
@@ -133,13 +149,13 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
         stop,
     )
     .await;
-    let mut notices: Vec<ErrorInfo> = ended.iter().cloned().collect();
+    notices.extend(ended.iter().cloned());
     let finished = sync.finish().await;
     notices.extend(finished.notices.into_iter().map(|message| ErrorInfo {
         message,
         advice: "The songs were copied all the same.".to_owned(),
     }));
-    let (completed, there) = {
+    let (completed, there, not_found) = {
         let progress = queue
             .progress
             .lock()
@@ -157,9 +173,17 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
             .chain(&progress.written)
             .cloned()
             .collect();
+        let not_found: Vec<SongId> = sync
+            .files()
+            .iter()
+            .map(SyncFile::song)
+            .filter(|song| !progress.there.contains(song) && !progress.written.contains(song))
+            .cloned()
+            .collect();
         (
             ended.is_none() && progress.remaining == 0 && progress.failed.is_empty(),
             there,
+            not_found,
         )
     };
     let SyncOutArgs {
@@ -167,31 +191,17 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
         changed,
         destination,
         library,
-        choice,
-        space,
         player,
         ..
     } = args;
-    let recorded = tokio::task::spawn_blocking({
-        let (store, destination) = (store.clone(), destination.clone());
-        move || {
-            store.remember_destination(&destination, &choice, Some(&library), space)?;
-            let why = if completed {
-                Holds::Synced
-            } else {
-                Holds::Scanned
-            };
-            store.record_holds(&destination.id, &library, &there, now_secs(), why)?;
-            if completed && let Some(player) = player {
-                store.set_session(Session::Eject(Some(player)))?;
-            }
-            Ok(())
-        }
-    })
-    .await;
-    if let Ok(Err(error)) = recorded {
-        notices.push(failure::store(&error));
-    }
+    let end = Ending {
+        completed,
+        there,
+        not_found,
+        library,
+        player,
+    };
+    notices.extend(record_end(&store, &destination, end).await);
     for info in &notices {
         if let Err(error) = store.add_notice(info) {
             drop(error);
@@ -199,6 +209,71 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
     }
     changed.notify_one();
     SyncEnd { completed }
+}
+
+/// What a sync's end tells the store.
+struct Ending {
+    completed: bool,
+    there: Vec<SongId>,
+    not_found: Vec<SongId>,
+    library: LibraryId,
+    player: Option<Device>,
+}
+
+/// Records what the sync looked for, and offers a completed sync's player for eject.
+async fn record_end(store: &Store, destination: &Destination, end: Ending) -> Option<ErrorInfo> {
+    let (store, destination) = (store.clone(), destination.clone());
+    let recorded = tokio::task::spawn_blocking(move || {
+        let why = if end.completed {
+            Holds::Synced
+        } else {
+            Holds::Scanned
+        };
+        store.record_holds(
+            &destination.id,
+            &end.library,
+            &end.there,
+            &end.not_found,
+            now_secs(),
+            why,
+        )?;
+        if end.completed
+            && let Some(player) = end.player
+        {
+            store.set_session(Session::Eject(Some(player)))?;
+        }
+        Ok(())
+    })
+    .await;
+    match recorded {
+        Ok(Err(error)) => Some(failure::store(&error)),
+        _ => None,
+    }
+}
+
+/// Start remembers the destination with its choices, library, free space and size, before the
+/// first file is written. What went wrong is answered.
+async fn remember(
+    store: &Store,
+    destination: &Destination,
+    choice: &DestinationChoice,
+    library: &LibraryId,
+    space: Option<DiskSpace>,
+) -> Option<ErrorInfo> {
+    let (store, destination, choice, library) = (
+        store.clone(),
+        destination.clone(),
+        choice.clone(),
+        library.clone(),
+    );
+    let remembered = tokio::task::spawn_blocking(move || {
+        store.remember_destination(&destination, &choice, Some(&library), space)
+    })
+    .await;
+    match remembered {
+        Ok(Err(error)) => Some(failure::store(&error)),
+        _ => None,
+    }
 }
 
 /// Runs the files through the stage loop until all are settled, `stop` is set, or the stage

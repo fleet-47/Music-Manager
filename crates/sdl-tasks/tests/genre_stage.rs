@@ -9,7 +9,7 @@ use sdl_core::{
     Claimed, DownloadOutcome, Entry, Format, GenreOutcome, LibraryId, Page, Route, SongSource,
     Source, SourceId, SourceKind, Stage, WantedSong,
 };
-use sdl_store::Store;
+use sdl_store::{Session, Store};
 use sdl_tasks::queues::{Enrich, GenreQueue, genre_job};
 use sdl_tasks::stage::run;
 use tokio::sync::Notify;
@@ -38,6 +38,7 @@ fn song(id: &str, title: &str) -> WantedSong {
 fn store_with_a_downloaded_song() -> Result<Store, Box<dyn std::error::Error>> {
     let store = Store::open_in_memory()?;
     store.save_library(&LibraryId::Own, "Me")?;
+    store.set_session(Session::LibrariesFound(vec![LibraryId::Own]))?;
     let liked = Source {
         id: SourceId("liked-songs".to_owned()),
         kind: SourceKind::Liked,

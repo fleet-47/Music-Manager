@@ -8,10 +8,10 @@ use sdl_core::{
     LibraryId, Place, PlanStatus,
 };
 use sdl_devices::{DestinationSync, SendPlaylist, SendSong, Target, plan};
-use sdl_store::{DiskSpace, Holds, SongSelection, Store};
+use sdl_store::{DiskSpace, SongSelection, Store};
 
+use crate::failure;
 use crate::runner::{Ctx, chosen};
-use crate::{failure, now_secs};
 
 /// A sync that is planned and waits for Start.
 pub(crate) struct Planned {
@@ -23,8 +23,7 @@ pub(crate) struct Planned {
     pub(crate) player: Option<Device>,
 }
 
-/// What is on show: remembered with the destination's free space and size, planned on a blocking
-/// thread, put in the form, and what the destination holds of the chosen library is recorded.
+/// What is on show: planned on a blocking thread and put in the form. Nothing is saved until Start.
 pub(crate) async fn show(ctx: &Ctx, answer: DestinationAnswer) {
     let generation = ctx
         .generation
@@ -63,7 +62,6 @@ pub(crate) async fn show(ctx: &Ctx, answer: DestinationAnswer) {
                 &library,
                 &destination,
                 &choice,
-                space,
                 player.as_ref(),
             )
         })
@@ -118,36 +116,16 @@ async fn player_of(ctx: &Ctx, destination: &Destination) -> Result<Option<Device
     Ok(Some(device))
 }
 
-/// Remembers the destination, plans the sync and records what the destination already holds.
+/// Plans the sync; nothing is saved by it.
 fn work_out(
     store: &Store,
     config: &sdl_core::Config,
     library: &LibraryId,
     destination: &Destination,
     choice: &DestinationChoice,
-    space: Option<DiskSpace>,
     player: Option<&Device>,
 ) -> Result<DestinationSync, ErrorInfo> {
     let store_error = |error: sdl_store::StoreError| failure::store(&error);
-    let state = store.state(library, now_secs()).map_err(store_error)?;
-    // The library last synced there: the one named when it is another, else the chosen one
-    // when the destination has been synced before.
-    let last = state
-        .destinations
-        .lines
-        .iter()
-        .find(|line| line.destination.id == destination.id)
-        .and_then(|line| match &line.other_library {
-            Some(name) => state
-                .libraries
-                .iter()
-                .find(|summary| summary.name == *name)
-                .map(|summary| summary.id.clone()),
-            None => line.last_sync.map(|_| library.clone()),
-        });
-    store
-        .remember_destination(destination, choice, last.as_ref(), space)
-        .map_err(store_error)?;
     let folder = Library::resolve(config, library);
     let selection = if choice.what.whole_library {
         SongSelection::Whole
@@ -188,15 +166,6 @@ fn work_out(
     };
     let sync = plan(target, songs, playlists, &config.music_root, choice)
         .map_err(|error| failure::devices(&error))?;
-    store
-        .record_holds(
-            &destination.id,
-            library,
-            sync.already_there(),
-            now_secs(),
-            Holds::Scanned,
-        )
-        .map_err(store_error)?;
     Ok(sync)
 }
 

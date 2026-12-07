@@ -9,7 +9,7 @@ use sdl_core::{
     Page, Place, Route, SongSource, Source, SourceId, SourceKind, Stage, WantedSong,
 };
 use sdl_devices::{SendSong, Target, plan};
-use sdl_store::{SongSelection, Store};
+use sdl_store::{DiskSpace, Holds, Session, SongSelection, Store};
 use sdl_tasks::sync_out::{SyncOutArgs, run_sync};
 use tokio::sync::{Notify, watch};
 
@@ -35,8 +35,17 @@ fn song(id: &str, title: &str) -> WantedSong {
 
 /// A library of two downloaded songs, with their files, in a store in memory.
 fn library_with_two_songs(root: &Path) -> Result<(Store, Library), Box<dyn std::error::Error>> {
+    library_with(root, &[("s1", "A"), ("s2", "B")])
+}
+
+/// A library of downloaded songs (ID and title), with their files, in a store in memory.
+fn library_with(
+    root: &Path,
+    songs: &[(&str, &str)],
+) -> Result<(Store, Library), Box<dyn std::error::Error>> {
     let store = Store::open_in_memory()?;
     store.save_library(&LibraryId::Own, "Me")?;
+    store.set_session(Session::LibrariesFound(vec![LibraryId::Own]))?;
     let library = Library::at("Me", &root.join("Me"), true);
     let liked = Source {
         id: SourceId("liked-songs".to_owned()),
@@ -46,7 +55,7 @@ fn library_with_two_songs(root: &Path) -> Result<(Store, Library), Box<dyn std::
     };
     let mut listing = store.begin_listing(&LibraryId::Own, &liked)?;
     listing.add_page(&Page {
-        entries: [("s1", "A"), ("s2", "B")]
+        entries: songs
             .iter()
             .map(|(id, title)| Entry::Wanted {
                 song: Box::new(song(id, title)),
@@ -56,7 +65,7 @@ fn library_with_two_songs(root: &Path) -> Result<(Store, Library), Box<dyn std::
         unreadable: 0,
     })?;
     listing.finish(1)?;
-    for claimed in store.claim(Stage::Download, 2)? {
+    for claimed in store.claim(Stage::Download, songs.len())? {
         let path = Place::of(&library, &claimed.song).path(Format::Opus);
         std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
         std::fs::write(&path, b"audio")?;
@@ -206,5 +215,190 @@ async fn a_completed_sync_to_a_player_offers_it_for_eject_and_a_stopped_one_does
         })
         .count();
     assert_eq!(written, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn start_remembers_the_destination_with_its_choices_and_space_before_the_sync_ends()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let mut args = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        Destination::folder(out.path()),
+        None,
+    )?;
+    // Once planned, each song's file becomes a pipe that holds the copy until something is
+    // written to it, so the sync cannot reach its end while the test looks.
+    let pipes: Vec<_> = store
+        .select(&LibraryId::Own, &SongSelection::Whole)?
+        .into_iter()
+        .map(|selected| selected.file)
+        .collect();
+    for pipe in &pipes {
+        std::fs::remove_file(pipe)?;
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(pipe)
+                .status()?
+                .success()
+        );
+    }
+    args.choice = DestinationChoice {
+        keep_cover: false,
+        ..DestinationChoice::default()
+    };
+    args.space = Some(DiskSpace {
+        free_bytes: Some(777),
+        size_bytes: Some(999),
+    });
+    let (_stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run_sync(args, stopped));
+    let seen = async {
+        loop {
+            let state = store.state(&LibraryId::Own, now()?)?;
+            if let Some(line) = state.destinations.lines.first() {
+                return Ok::<_, Box<dyn std::error::Error>>((
+                    line.choice.keep_cover,
+                    line.free_bytes,
+                    line.size_bytes,
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let remembered = tokio::time::timeout(Duration::from_secs(3), seen).await;
+    // The sync is cut off here: nothing after Start's own saving may be needed.
+    running.abort();
+    for pipe in &pipes {
+        drop(std::fs::OpenOptions::new().write(true).open(pipe)?);
+    }
+    let remembered = remembered.map_err(|_| "the destination was never remembered")??;
+    assert_eq!(remembered, (false, Some(777), Some(999)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_later_sync_of_one_playlist_leaves_the_record_of_the_songs_it_did_not_look_for()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with(root.path(), &[("s1", "A"), ("s2", "B"), ("s3", "C")])?;
+    let destination = Destination::folder(out.path());
+    let whole = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        destination.clone(),
+        None,
+    )?;
+    let (_stop, stopped) = watch::channel(false);
+    assert!(run_sync(whole, stopped).await.completed);
+
+    let mix = Source {
+        id: SourceId("mix".to_owned()),
+        kind: SourceKind::SpotifyPlaylist,
+        name: "Mix".to_owned(),
+        address: None,
+    };
+    let mut listing = store.begin_listing(&LibraryId::Own, &mix)?;
+    listing.add_page(&Page {
+        entries: vec![Entry::Wanted {
+            song: Box::new(song("s1", "A")),
+            route: Route::Search,
+        }],
+        unreadable: 0,
+    })?;
+    listing.finish(1)?;
+    let songs: Vec<SendSong> = store
+        .select(
+            &LibraryId::Own,
+            &SongSelection::Sources(vec![mix.id.clone()]),
+        )?
+        .into_iter()
+        .map(|selected| SendSong {
+            relative: Place::at(&library, &selected.place).relative(selected.format),
+            id: selected.id,
+            file: selected.file,
+        })
+        .collect();
+    assert_eq!(songs.len(), 1);
+    let choice = DestinationChoice::default();
+    let sync = plan(
+        Target::Folder(out.path().to_path_buf()),
+        songs,
+        Vec::new(),
+        root.path(),
+        &choice,
+    )?;
+    let second = SyncOutArgs {
+        store: store.clone(),
+        changed: Arc::new(Notify::new()),
+        sync,
+        destination,
+        library: LibraryId::Own,
+        choice,
+        space: None,
+        player: None,
+        parallelism: 2,
+    };
+    let (_stop, stopped) = watch::channel(false);
+    tokio::time::timeout(Duration::from_secs(3), run_sync(second, stopped))
+        .await
+        .map_err(|_| "the sync of songs that are all there never ended")?;
+    let state = store.state(&LibraryId::Own, now()?)?;
+    let line = state
+        .destinations
+        .lines
+        .first()
+        .ok_or("the destination has no line")?;
+    assert_eq!(line.songs_there, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_planned_song_that_was_not_written_is_recorded_as_not_there() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let destination = Destination::folder(out.path());
+    let ran = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        destination.clone(),
+        None,
+    )?;
+    // B was recorded there once; its library file is gone by the time it is copied.
+    let selected = store.select(&LibraryId::Own, &SongSelection::Whole)?;
+    let b = selected
+        .iter()
+        .find(|selected| selected.file.ends_with("B.opus"))
+        .ok_or("no B")?;
+    store.remember_destination(&destination, &DestinationChoice::default(), None, None)?;
+    store.record_holds(
+        &destination.id,
+        &LibraryId::Own,
+        std::slice::from_ref(&b.id),
+        &[],
+        now()?,
+        Holds::Scanned,
+    )?;
+    std::fs::remove_file(&b.file)?;
+    let (_stop, stopped) = watch::channel(false);
+    assert!(!run_sync(ran, stopped).await.completed);
+    let state = store.state(&LibraryId::Own, now()?)?;
+    let line = state
+        .destinations
+        .lines
+        .first()
+        .ok_or("the destination has no line")?;
+    assert_eq!(line.songs_there, 1);
     Ok(())
 }
