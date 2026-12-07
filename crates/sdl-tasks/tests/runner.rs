@@ -1589,6 +1589,7 @@ async fn a_player_that_is_not_mounted_is_mounted_first_and_then_planned() -> Tes
     )
     .await?;
     screen.commands.send(Command::OpenDestinations)?;
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
     screen
         .commands
         .send(Command::ShowDestination(DestinationAnswer {
@@ -1914,6 +1915,7 @@ async fn quit_waits_for_a_sync_outs_file_in_hand() -> TestResult {
     let out = tempfile::tempdir()?;
     let (runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
     screen.commands.send(Command::OpenDestinations)?;
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
     screen
         .commands
         .send(answer(out.path(), DestinationChoice::default()))?;
