@@ -1,11 +1,14 @@
 //! What the runner asks of the world outside: sources, players and tools. The runner is given
 //! one of these when it is made, so tests give it stand-ins.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use sdl_core::{Device, ErrorInfo, ListChoice, Pages, Tool};
+use sdl_library::tags;
+use sdl_store::FileTags;
 use sdl_youtube::Linked;
 
 use crate::{failure, tools};
@@ -89,6 +92,12 @@ pub trait Outside: Send + Sync + 'static {
     /// A notice with `diskutil`'s words.
     fn eject<'a>(&'a self, player: &'a Device) -> BoxFuture<'a, Result<(), ErrorInfo>>;
 
+    /// The tags of one library file, as the reconcile at start reads them; `None` when they
+    /// cannot be read (F14). Tests hold this call to hold the reconcile.
+    fn read_file_tags(&self, path: &Path) -> Option<FileTags> {
+        file_tags(path)
+    }
+
     /// The tools not found on `PATH` (F13).
     fn missing_tools(&self) -> Vec<Tool>;
 
@@ -97,6 +106,22 @@ pub trait Outside: Send + Sync + 'static {
     /// # Errors
     /// What mise said.
     fn install_tools<'a>(&'a self, tools: &'a [Tool]) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// The tags of one library file as the reconcile at start reads them (F14).
+#[must_use]
+pub fn file_tags(path: &Path) -> Option<FileTags> {
+    tags::read(path).ok().map(|read| FileTags {
+        song_id: read.song_id,
+        title: read.title.unwrap_or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        }),
+        artists: read.artists,
+        album: read.album,
+        has_genre: read.has_genre,
+    })
 }
 
 /// What a Spotify sign-in is between its calls.

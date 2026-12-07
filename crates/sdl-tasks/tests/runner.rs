@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -124,6 +124,7 @@ struct Stand {
     import_calls: CallLog<(String, Vec<String>, Vec<String>)>,
     links: HashMap<String, (LinkKind, Vec<Page>)>,
     link_calls: CallLog<(String, Vec<String>)>,
+    tag_hold: Option<Arc<TagHold>>,
 }
 
 impl Stand {
@@ -153,6 +154,7 @@ impl Stand {
             import_calls: Arc::default(),
             links: HashMap::new(),
             link_calls: Arc::default(),
+            tag_hold: None,
         }
     }
 
@@ -188,6 +190,64 @@ impl Stand {
     fn gated(mut self, id: &str) -> Self {
         self.gated.push(id.to_owned());
         self
+    }
+
+    /// The start-up reconcile waits at its first tag read until the hold is opened.
+    fn holding_reconcile(mut self, hold: &Arc<TagHold>) -> Self {
+        self.tag_hold = Some(Arc::clone(hold));
+        self
+    }
+}
+
+/// Opens its hold when dropped, so a failed test cannot leave a blocked thread behind that the
+/// runtime would wait for.
+struct Release(Arc<TagHold>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// Holds the reconcile's tag reads.
+#[derive(Default)]
+struct TagHold {
+    open: Mutex<bool>,
+    opened: Condvar,
+    entered: AtomicUsize,
+    left: AtomicUsize,
+}
+
+impl TagHold {
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*open {
+            open = self
+                .opened
+                .wait(open)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(open);
+        self.left.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Waits until the reconcile is inside a tag read.
+    async fn reached(&self) -> TestResult {
+        let waiting = async {
+            while self.entered.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .map_err(|_| "the reconcile never reached a tag read")?;
+        Ok(())
     }
 }
 
@@ -266,6 +326,13 @@ impl Outside for Stand {
                 .push(player.name.clone());
             Ok(())
         })
+    }
+
+    fn read_file_tags(&self, path: &Path) -> Option<sdl_store::FileTags> {
+        if let Some(hold) = &self.tag_hold {
+            hold.wait();
+        }
+        sdl_tasks::outside::file_tags(path)
     }
 
     fn missing_tools(&self) -> Vec<Tool> {
@@ -1212,7 +1279,11 @@ async fn making_a_library_creates_its_safe_folder_and_the_state_lists_it_though_
     screen
         .commands
         .send(Command::MakeLibrary("S:am?".to_owned()))?;
-    let state = wait_for(&mut screen, |state| state.libraries.len() == 2).await?;
+    // The library's row and its "found" mark are two writes, and a read can fall between them.
+    let state = wait_for(&mut screen, |state| {
+        state.libraries.len() == 2 && state.libraries.iter().all(|library| library.reachable)
+    })
+    .await?;
     assert!(root.path().join("Sam").is_dir());
     let sam = state.libraries.iter().find(|library| library.name == "Sam");
     assert_eq!(
@@ -2054,7 +2125,9 @@ async fn a_chosen_song_whose_library_file_is_gone_is_counted_in_the_plan_and_sta
     let store = library_with_two_songs(root.path())?;
     let out = tempfile::tempdir()?;
     let (_runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
-    // A command is answered only once the start is through, so the file goes after it.
+    // The genre stage starts only when the start-up reconcile has ended, and it finds both songs;
+    // the file goes after that.
+    wait_for(&mut screen, |state| state.library.genres.has == 2).await?;
     screen.commands.send(Command::OpenDestinations)?;
     wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
     std::fs::remove_file(root.path().join("Me/Band/Record/B.opus"))?;
@@ -2295,5 +2368,138 @@ async fn the_eject_offer_ends_when_its_player_goes() -> TestResult {
         state.players.is_empty() && state.eject.is_none()
     })
     .await?;
+    Ok(())
+}
+
+/// A library folder with two files the store does not know, so the reconcile reads their tags.
+fn unknown_files(root: &Path) -> TestResult {
+    for name in ["x", "y"] {
+        let path = root.join(format!("Me/Band/Record/{name}.opus"));
+        std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+        std::fs::write(path, b"audio")?;
+    }
+    Ok(())
+}
+
+/// What the store says of the chosen library: songs wanted and songs in all.
+fn counts_in(store: &Store) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let state = store.state(&store.chosen_library()?, now)?;
+    Ok((state.sources.counts.queued, state.library.total()))
+}
+
+#[tokio::test]
+async fn a_command_is_answered_while_the_reconcile_runs() -> TestResult {
+    let root = tempfile::tempdir()?;
+    unknown_files(root.path())?;
+    let hold = Arc::new(TagHold::default());
+    let _release = Release(Arc::clone(&hold));
+    let stand = Stand::new().holding_reconcile(&hold);
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    hold.reached().await?;
+    screen.commands.send(Command::OpenDestinations)?;
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
+    assert_eq!(hold.left.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn downloads_asked_for_during_the_reconcile_start_when_it_ends() -> TestResult {
+    let root = tempfile::tempdir()?;
+    unknown_files(root.path())?;
+    let hold = Arc::new(TagHold::default());
+    let _release = Release(Arc::clone(&hold));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let stand = Stand::new()
+        .list("liked-songs", vec![Ok(page(&[("s1", "A")]))])
+        .holding_reconcile(&hold);
+    let (_runner, mut screen, _store) = start_full(
+        root.path(),
+        Store::open_in_memory()?,
+        None,
+        stand,
+        counting_jobs(&downloads),
+    )
+    .await?;
+    hold.reached().await?;
+    screen.commands.send(Command::StartSourcesSync {
+        ticked: vec![SourceId("liked-songs".to_owned())],
+        import: None,
+    })?;
+    let state = wait_for(&mut screen, |state| {
+        state.sources.counts.queued == 1
+            && state
+                .sources
+                .lines
+                .iter()
+                .all(|line| !line.being_listed && line.last_sync.is_some())
+    })
+    .await?;
+    assert!(state.sources.downloads_paused);
+    assert_eq!(state.sources.in_hand, Vec::<WantedSong>::new());
+    assert_eq!(downloads.load(Ordering::SeqCst), 0);
+    hold.open();
+    let state = wait_for(&mut screen, |state| {
+        !state.sources.downloads_paused && state.sources.in_hand.len() == 1
+    })
+    .await?;
+    assert_eq!(state.sources.in_hand[0].title, "A");
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// Seeds the two-song library, removes one song's file, and holds the reconcile at the other.
+async fn held_over_a_changed_library() -> Result<
+    (
+        tempfile::TempDir,
+        Release,
+        (Runner, ScreenHandle, Store),
+        (u64, u64),
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let root = tempfile::tempdir()?;
+    let store = library_with_two_songs(root.path())?;
+    std::fs::remove_file(root.path().join("Me/Band/Record/B.opus"))?;
+    let before = counts_in(&store)?;
+    let hold = Arc::new(TagHold::default());
+    let release = Release(Arc::clone(&hold));
+    let stand = Stand::new().holding_reconcile(&hold);
+    let started = start_with(root.path(), store, None, stand).await?;
+    hold.reached().await?;
+    Ok((root, release, started, before))
+}
+
+/// After the held read is let go, waits long enough for a reconcile that was not stopped to have
+/// written, and says what the store holds. The state offers nothing to wait on for a write that
+/// must not happen.
+async fn after_release(
+    hold: &TagHold,
+    store: &Store,
+) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    hold.open();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(hold.left.load(Ordering::SeqCst), 1);
+    counts_in(store)
+}
+
+#[tokio::test]
+async fn quit_during_the_reconcile_does_not_wait_for_it_and_nothing_partial_is_written()
+-> TestResult {
+    let (_root, release, (runner, screen, store), before) = held_over_a_changed_library().await?;
+    screen.commands.send(Command::Quit)?;
+    tokio::time::timeout(Duration::from_secs(3), runner.finished()).await?;
+    assert_eq!(after_release(&release.0, &store).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_the_runner_during_the_reconcile_stops_it_and_nothing_partial_is_written()
+-> TestResult {
+    let (_root, release, (runner, _screen, store), before) = held_over_a_changed_library().await?;
+    drop(runner);
+    assert_eq!(after_release(&release.0, &store).await?, before);
     Ok(())
 }

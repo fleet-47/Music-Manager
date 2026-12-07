@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -14,8 +14,7 @@ use sdl_core::{
     SongId, Source, SourceId, SourceKind, SourcesForm, State, ToolsStatus, library_files,
 };
 use sdl_library::converter::parallelism;
-use sdl_library::tags;
-use sdl_store::{FileTags, SeenFile, Session, SongsOpen, Store, StoreError};
+use sdl_store::{SeenFile, Session, SongsOpen, Store, StoreError};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
@@ -535,12 +534,32 @@ struct Pipeline {
     sync_ends: UnboundedReceiver<DestinationId>,
     installed: UnboundedSender<Result<(), String>>,
     installs: UnboundedReceiver<Result<(), String>>,
+    /// The start-up reconcile: whether it still runs and how it is told to stop.
+    reconcile: Reconcile,
+    /// The reconcile says so here when it has ended.
+    reconciled: UnboundedReceiver<()>,
+    /// Downloads were asked for while the reconcile ran; they start when it has ended.
+    downloads_wanted: bool,
+}
+
+/// The start-up reconcile as the command loop keeps it.
+struct Reconcile {
+    running: bool,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Pipeline {
+    /// Whatever ends the pipeline, a reconcile that still reads files is told to stop.
+    fn drop(&mut self) {
+        self.reconcile.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The command loop.
 async fn run(ctx: Ctx, parts: Parts, mut commands: UnboundedReceiver<Command>) {
     let (sync_ended, sync_ends) = tokio::sync::mpsc::unbounded_channel::<DestinationId>();
     let (installed, installs) = tokio::sync::mpsc::unbounded_channel::<Result<(), String>>();
+    let (reconcile_ended, reconciled) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut pipeline = Pipeline {
         ctx: ctx.clone(),
         tasks: JoinSet::new(),
@@ -554,9 +573,15 @@ async fn run(ctx: Ctx, parts: Parts, mut commands: UnboundedReceiver<Command>) {
         sync_ends,
         installed,
         installs,
+        reconcile: Reconcile {
+            running: true,
+            stop: Arc::new(AtomicBool::new(false)),
+        },
+        reconciled,
+        downloads_wanted: false,
         parts,
     };
-    pipeline.begin().await;
+    pipeline.begin(reconcile_ended).await;
     loop {
         tokio::select! {
             command = commands.recv() => {
@@ -568,6 +593,7 @@ async fn run(ctx: Ctx, parts: Parts, mut commands: UnboundedReceiver<Command>) {
             Some(_) = pipeline.tasks.join_next() => {}
             Some(result) = pipeline.installs.recv() => pipeline.installed(result),
             Some(id) = pipeline.sync_ends.recv() => pipeline.sync_ended(&id),
+            Some(()) = pipeline.reconciled.recv() => pipeline.reconcile_ended(),
             ended = pipeline.stages.ended(&ctx) => {
                 if let Err(info) = ended {
                     ctx.notice(&info);
@@ -578,9 +604,10 @@ async fn run(ctx: Ctx, parts: Parts, mut commands: UnboundedReceiver<Command>) {
 }
 
 impl Pipeline {
-    /// Start (F11): the publisher and the players' watcher, the libraries, the tools check and the
-    /// genre stage. Downloads are paused.
-    async fn begin(&mut self) {
+    /// Start (F11): the publisher and the players' watcher, the libraries and the tools check.
+    /// The reconcile of the found libraries runs as a task; no stage works until it has ended,
+    /// because it marks a song whose file it did not see as wanted again. Downloads are paused.
+    async fn begin(&mut self, reconcile_ended: UnboundedSender<()>) {
         let ctx = self.ctx.clone();
         self.tasks
             .spawn(publish(ctx.clone(), self.parts.tuning.republish));
@@ -588,20 +615,44 @@ impl Pipeline {
             .spawn(watch_players(ctx.clone(), self.parts.players.clone()));
         ctx.touch();
         ctx.set_paused(true);
-        start_up(&ctx).await;
+        let found = start_up(&ctx).await;
         ctx.set_tools(ToolsStatus {
             missing: ctx.outside.missing_tools(),
             install: None,
             installing: false,
         });
+        let stop = Arc::clone(&self.reconcile.stop);
+        self.tasks.spawn(async move {
+            reconcile_libraries(&ctx, found, &stop).await;
+            reconcile_ended.send(()).ok();
+        });
+    }
+
+    /// The reconcile ended: the genre stage starts, and so do the downloads asked for meanwhile.
+    fn reconcile_ended(&mut self) {
+        self.reconcile.running = false;
         self.stages.genre = Some(run_stage(
-            Arc::new(GenreQueue::new(ctx.store.clone(), Arc::clone(&ctx.changed))),
+            Arc::new(GenreQueue::new(
+                self.ctx.store.clone(),
+                Arc::clone(&self.ctx.changed),
+            )),
             genre_job(
                 Arc::clone(&self.parts.jobs.enrich),
                 self.parts.tuning.genre_wait,
             ),
             1,
         ));
+        if self.downloads_wanted {
+            self.start_downloads();
+        }
+    }
+
+    /// Starts the download stage; while the reconcile runs it is only remembered as asked for.
+    fn start_downloads(&mut self) {
+        self.downloads_wanted = true;
+        if !self.reconcile.running {
+            self.stages.start_downloads(&self.ctx, &self.parts);
+        }
     }
 
     /// Does what the screen asked.
@@ -646,6 +697,7 @@ impl Pipeline {
     async fn work(&mut self, command: Command) {
         let ctx = self.ctx.clone();
         if command == Command::PauseDownloads {
+            self.downloads_wanted = false;
             return self.stages.pause_downloads(&ctx).await;
         }
         if let Command::AskGenresAgain = command {
@@ -672,20 +724,20 @@ impl Pipeline {
         }
         match command {
             Command::StartSourcesSync { ticked, import } => {
-                self.stages.start_downloads(&ctx, &self.parts);
+                self.start_downloads();
                 self.tasks
                     .spawn(async move { sources_sync::start(&ctx, &ticked, import).await });
             }
             Command::AddLinks(links) => {
-                self.stages.start_downloads(&ctx, &self.parts);
+                self.start_downloads();
                 self.tasks
                     .spawn(async move { sources_sync::add_links(&ctx, &links).await });
             }
             Command::ApplyReview(choices) => {
                 apply_review(&ctx, choices).await;
-                self.stages.start_downloads(&ctx, &self.parts);
+                self.start_downloads();
             }
-            _ => self.stages.start_downloads(&ctx, &self.parts),
+            _ => self.start_downloads(),
         }
     }
 
@@ -883,6 +935,7 @@ impl Pipeline {
     /// hand, then the last state is published.
     async fn quit(&mut self) {
         let ctx = self.ctx.clone();
+        self.reconcile.stop.store(true, Ordering::SeqCst);
         self.stages.pause_downloads(&ctx).await;
         if let Some(genre) = self.stages.genre.take() {
             drop(genre.abort().await);
@@ -969,9 +1022,10 @@ async fn ready(ctx: &Ctx) -> Option<LibraryId> {
     }
 }
 
-/// Start (F11): the owner's library and every library folder found are saved, each one whose
-/// folder is there is reconciled with its files, and the rest are named in a notice.
-async fn start_up(ctx: &Ctx) {
+/// Start (F11): the owner's library and every library folder found are saved, the ones whose
+/// folder is there are marked found, and the rest are named in a notice. The libraries found are
+/// returned, to be reconciled with their files.
+async fn start_up(ctx: &Ctx) -> Vec<(LibraryId, Library)> {
     let config = Arc::clone(&ctx.config);
     let prepared = ctx
         .blocking({
@@ -1000,7 +1054,10 @@ async fn start_up(ctx: &Ctx) {
         .await;
     let ids = match prepared {
         Ok(ids) => ids,
-        Err(info) => return ctx.notice(&info),
+        Err(info) => {
+            ctx.notice(&info);
+            return Vec::new();
+        }
     };
     let mut found = Vec::new();
     let mut missing = Vec::new();
@@ -1031,9 +1088,19 @@ async fn start_up(ctx: &Ctx) {
         });
     }
     ctx.touch();
+    found
+}
+
+/// Reconciles each library found with its files (F14), one at a time, until `stop` is set.
+async fn reconcile_libraries(ctx: &Ctx, found: Vec<(LibraryId, Library)>, stop: &Arc<AtomicBool>) {
     for (id, library) in found {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let stop = Arc::clone(stop);
+        let outside = Arc::clone(&ctx.outside);
         let outcome = ctx
-            .blocking(move |store| reconcile(&store, &library, &id))
+            .blocking(move |store| reconcile(&store, outside.as_ref(), &library, &id, &stop))
             .await;
         if let Err(info) = outcome {
             ctx.notice(&info);
@@ -1043,8 +1110,15 @@ async fn start_up(ctx: &Ctx) {
 }
 
 /// Brings one library's rows in line with its files: tags are read only for files that are new
-/// or changed (F14).
-fn reconcile(store: &Store, library: &Library, id: &LibraryId) -> Result<(), StoreError> {
+/// or changed (F14). When `stop` is set it returns at once without touching the store: a partial
+/// list of the files seen would mark the unseen songs wanted or delete them.
+fn reconcile(
+    store: &Store,
+    outside: &dyn Outside,
+    library: &Library,
+    id: &LibraryId,
+    stop: &AtomicBool,
+) -> Result<(), StoreError> {
     let known: HashMap<PathBuf, (u64, u64)> = store
         .known_files(id)?
         .into_iter()
@@ -1055,6 +1129,9 @@ fn reconcile(store: &Store, library: &Library, id: &LibraryId) -> Result<(), Sto
     };
     let mut seen = Vec::new();
     for path in files {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
@@ -1069,17 +1146,7 @@ fn reconcile(store: &Store, library: &Library, id: &LibraryId) -> Result<(), Sto
         let tags = if known.get(&path) == Some(&(size, modified)) {
             None
         } else {
-            tags::read(&path).ok().map(|read| FileTags {
-                song_id: read.song_id,
-                title: read.title.unwrap_or_else(|| {
-                    path.file_stem()
-                        .map(|stem| stem.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                }),
-                artists: read.artists,
-                album: read.album,
-                has_genre: read.has_genre,
-            })
+            outside.read_file_tags(&path)
         };
         seen.push(SeenFile {
             path,
@@ -1087,6 +1154,9 @@ fn reconcile(store: &Store, library: &Library, id: &LibraryId) -> Result<(), Sto
             modified,
             tags,
         });
+    }
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
     }
     store.reconcile(id, library.root(), &seen)
 }
