@@ -6,7 +6,7 @@ use sdl_core::{Entry, Format, Page, Source, SourceId, SourceKind, Stage};
 
 use super::reconcile::{seen, tags};
 use super::{NOW, OWN, TestResult, liked, links, list, playlist, song};
-use crate::{SongSelection, Store};
+use crate::{Session, SongSelection, Store};
 
 #[test]
 fn ticks_decide_which_sources_count_and_sources_read_back_with_their_ticks_and_keys() -> TestResult
@@ -168,6 +168,7 @@ fn a_selection_gives_downloaded_songs_once_with_their_files_in_the_sources_order
 #[test]
 fn saving_the_ticks_never_changes_a_collected_source() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &links(), &[song("a")])?;
     list(&store, &OWN, &liked(), &[song("b")])?;
 

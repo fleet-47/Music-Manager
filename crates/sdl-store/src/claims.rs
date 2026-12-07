@@ -1,5 +1,6 @@
 //! Claiming songs for a stage, releasing a claim, and settling an outcome (F14).
 
+use rusqlite::types::Value;
 use rusqlite::{Row, Transaction, params};
 use sdl_core::{
     Claimed, DownloadOutcome, GenreOutcome, LibraryId, Route, SongId, Stage, WantedSong,
@@ -83,14 +84,19 @@ impl Store {
         };
         self.with(|conn| {
             let tx = conn.transaction()?;
+            let found = crate::session::read(&tx)?.libraries_found;
+            let places = found.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
             let rows = {
                 let mut query = tx.prepare(&format!(
                     "SELECT n, uid, library, wanted, route_kind, route_url FROM song
-                     WHERE {wanted} AND n NOT IN (SELECT song FROM in_hand)
-                     ORDER BY n LIMIT ?1"
+                     WHERE {wanted} AND library IN ({places})
+                       AND n NOT IN (SELECT song FROM in_hand)
+                     ORDER BY n LIMIT ?"
                 ))?;
+                let mut values: Vec<Value> = found.into_iter().map(Value::Text).collect();
+                values.push(Value::Integer(limit(how_many)));
                 query
-                    .query_map([limit(how_many)], claimed_of)?
+                    .query_map(rusqlite::params_from_iter(values), claimed_of)?
                     .collect::<Result<Vec<_>, _>>()?
             };
             let mut claimed = Vec::new();

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sdl_core::{DownloadOutcome, Format, GenreOutcome, ReviewChoice, Stage};
 
 use super::{NOW, OWN, TestResult, liked, list, nothing, song};
-use crate::{FileTags, KnownFile, SeenFile, Store};
+use crate::{FileTags, KnownFile, SeenFile, Session, Store};
 
 pub const ROOT: &str = "/music/Me";
 
@@ -33,6 +33,7 @@ pub fn tags(title: &str) -> FileTags {
 #[test]
 fn a_file_at_the_place_of_a_wanted_held_or_failed_song_makes_it_downloaded() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     assert!(nothing(&store.known_files(&OWN)?));
     list(&store, &OWN, &liked(), &[song("a"), song("b"), song("c")])?;
     let claimed = store.claim(Stage::Download, 2)?;
@@ -121,6 +122,7 @@ fn a_file_the_store_has_no_song_for_becomes_a_downloaded_song_named_by_no_source
 #[test]
 fn a_file_carrying_a_songs_id_at_another_path_makes_that_song_follow_the_file() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a")])?;
     let claimed = store.claim(Stage::Download, 1)?;
     let id = claimed.first().ok_or("nothing claimed")?.id.clone();
@@ -186,6 +188,7 @@ fn a_downloaded_song_whose_file_was_not_seen_is_wanted_again_if_named_and_leaves
 #[test]
 fn a_song_already_none_found_stays_none_found_when_its_file_changed() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     store.reconcile(
         &OWN,
         Path::new(ROOT),
@@ -212,6 +215,7 @@ fn a_song_already_none_found_stays_none_found_when_its_file_changed() -> TestRes
 #[test]
 fn a_choice_for_a_song_no_longer_held_changes_nothing() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
     let claimed = store.claim(Stage::Download, 2)?;
     for claim in &claimed {

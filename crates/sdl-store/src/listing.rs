@@ -123,7 +123,7 @@ impl Listing {
                         let (kind, url) = route_text(route);
                         tx.execute(
                             "UPDATE song SET route_kind = ?2, route_url = ?3
-                             WHERE n = ?1 AND state IN ('wanted', 'failed')",
+                             WHERE n = ?1 AND state IN ('wanted', 'failed') AND decided = 0",
                             params![n, kind, url],
                         )?;
                         Some(n)

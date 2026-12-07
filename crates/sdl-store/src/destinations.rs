@@ -172,8 +172,9 @@ impl Store {
         })
     }
 
-    /// Records the songs of `library` a destination holds, with the time (seconds since the Unix epoch). A
-    /// finished sync is also its last sync.
+    /// Records, with the time (seconds since the Unix epoch), which of `library`'s songs were
+    /// `found` (or written) at a destination and which were looked for and `not_found`. Only
+    /// those songs' records change. A finished sync is also its last sync.
     ///
     /// # Errors
     /// SQLite refused.
@@ -181,19 +182,22 @@ impl Store {
         &self,
         destination: &DestinationId,
         library: &LibraryId,
-        songs: &[SongId],
+        found: &[SongId],
+        not_found: &[SongId],
         at: u64,
         why: Holds,
     ) -> Result<(), StoreError> {
         let library = String::from(library.clone());
         self.with(|conn| {
             let tx = conn.transaction()?;
-            tx.execute(
-                "DELETE FROM destination_song WHERE destination = ?1
-                   AND song IN (SELECT n FROM song WHERE library = ?2)",
-                params![destination.0, library],
-            )?;
-            for song in songs {
+            for song in not_found {
+                tx.execute(
+                    "DELETE FROM destination_song WHERE destination = ?1
+                       AND song IN (SELECT n FROM song WHERE uid = ?2 AND library = ?3)",
+                    params![destination.0, song.0, library],
+                )?;
+            }
+            for song in found {
                 tx.execute(
                     "INSERT OR IGNORE INTO destination_song (destination, song)
                      SELECT ?1, n FROM song WHERE uid = ?2 AND library = ?3",

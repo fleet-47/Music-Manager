@@ -131,6 +131,7 @@ struct PlanRow {
     bytes: u64,
     estimated: bool,
     already: usize,
+    missing: usize,
     free_bytes: Option<u64>,
     refusal: Option<String>,
 }
@@ -313,6 +314,7 @@ impl Store {
                                 bytes: plan.bytes,
                                 estimated: plan.estimated,
                                 already: plan.already,
+                                missing: plan.missing,
                                 free_bytes: plan.free_bytes,
                                 refusal: plan.refusal.clone(),
                             }),
@@ -393,6 +395,7 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
                         bytes: plan.bytes,
                         estimated: plan.estimated,
                         already: plan.already,
+                        missing: plan.missing,
                         free_bytes: plan.free_bytes,
                         refusal: plan.refusal,
                     })

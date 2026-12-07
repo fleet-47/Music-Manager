@@ -45,6 +45,7 @@ fn a_remembered_destination_shows_what_its_selection_names_and_what_it_holds() -
         &destination.id,
         &OWN,
         std::slice::from_ref(&a),
+        &[],
         2_000,
         Holds::Scanned,
     )?;
@@ -67,7 +68,7 @@ fn a_remembered_destination_shows_what_its_selection_names_and_what_it_holds() -
         .take(2)
         .map(|song| song.id.clone())
         .collect();
-    store.record_holds(&destination.id, &OWN, &both, 3_000, Holds::Synced)?;
+    store.record_holds(&destination.id, &OWN, &both, &[], 3_000, Holds::Synced)?;
     let line = &store.state(&OWN, NOW)?.destinations.lines[0];
     assert_eq!(
         (line.songs_there, line.last_sync, line.last_scan),
@@ -105,8 +106,8 @@ fn recording_what_a_destination_holds_replaces_only_that_librarys_songs() -> Tes
     let mine: Vec<SongId> = mine.into_iter().map(|song| song.id).collect();
     let theirs: Vec<SongId> = theirs.into_iter().map(|song| song.id).collect();
 
-    store.record_holds(&destination.id, &OWN, &mine, 2_000, Holds::Synced)?;
-    store.record_holds(&destination.id, &sam, &theirs, 3_000, Holds::Scanned)?;
+    store.record_holds(&destination.id, &OWN, &mine, &[], 2_000, Holds::Synced)?;
+    store.record_holds(&destination.id, &sam, &theirs, &[], 3_000, Holds::Scanned)?;
 
     assert_eq!(store.state(&OWN, NOW)?.destinations.lines[0].songs_there, 1);
     assert_eq!(store.state(&sam, NOW)?.destinations.lines[0].songs_there, 1);
@@ -175,5 +176,81 @@ fn a_remembered_destination_shows_its_recorded_space_until_the_player_is_seen() 
     let line = store.state(&OWN, NOW)?.destinations.lines[0].clone();
     assert_eq!((line.free_bytes, line.size_bytes), (Some(100), Some(900)));
     assert!(line.plugged_in);
+    Ok(())
+}
+
+#[test]
+fn recording_a_sync_changes_only_the_songs_it_looked_for() -> TestResult {
+    let store = Store::open_in_memory()?;
+    let sam = LibraryId::Other("Sam".into());
+    store.reconcile(
+        &OWN,
+        Path::new("/music/Me"),
+        &[
+            seen("Artist/Album/Song a.opus", 10, 5, tags("Song a")),
+            seen("Artist/Album/Song b.opus", 10, 5, tags("Song b")),
+            seen("Artist/Album/Song c.opus", 10, 5, tags("Song c")),
+        ],
+    )?;
+    store.reconcile(
+        &sam,
+        Path::new("/music/Sam"),
+        &[SeenFile {
+            path: "/music/Sam/Artist/Album/Song d.opus".into(),
+            ..seen("unused.opus", 10, 5, tags("Song d"))
+        }],
+    )?;
+    let destination = Destination::folder(Path::new("/out/phone"));
+    store.remember_destination(
+        &destination,
+        &DestinationChoice::default(),
+        Some(&OWN),
+        None,
+    )?;
+    let ids = |library: &LibraryId| -> Result<Vec<SongId>, crate::StoreError> {
+        Ok(store
+            .select(library, &SongSelection::Whole)?
+            .into_iter()
+            .map(|song| song.id)
+            .collect())
+    };
+    let mine = ids(&OWN)?;
+    let [a, b, _c] = &mine[..] else {
+        return Err("expected three songs".into());
+    };
+    let theirs = ids(&sam)?;
+    let there = |library: &LibraryId| -> Result<u64, crate::StoreError> {
+        Ok(store.state(library, NOW)?.destinations.lines[0].songs_there)
+    };
+    store.record_holds(&destination.id, &OWN, &mine, &[], 1_000, Holds::Synced)?;
+    store.record_holds(&destination.id, &sam, &theirs, &[], 1_100, Holds::Synced)?;
+    assert_eq!((there(&OWN)?, there(&sam)?), (3, 1));
+
+    store.record_holds(
+        &destination.id,
+        &OWN,
+        std::slice::from_ref(a),
+        std::slice::from_ref(b),
+        2_000,
+        Holds::Synced,
+    )?;
+    assert_eq!((there(&OWN)?, there(&sam)?), (2, 1), "C stays, B is gone");
+
+    store.record_holds(
+        &destination.id,
+        &OWN,
+        &[],
+        std::slice::from_ref(a),
+        3_000,
+        Holds::Scanned,
+    )?;
+    assert_eq!(
+        there(&OWN)?,
+        1,
+        "only C is left, so A went when it was not found"
+    );
+
+    store.record_holds(&destination.id, &OWN, &[], &[], 4_000, Holds::Scanned)?;
+    assert_eq!((there(&OWN)?, there(&sam)?), (1, 1));
     Ok(())
 }

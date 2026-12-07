@@ -10,11 +10,12 @@ use sdl_core::{
 
 use super::reconcile::{seen, tags};
 use super::{NOW, OWN, TestResult, liked, list, list_routed, nothing, playlist, song};
-use crate::{Holds, SeenFile, SongSelection, Store};
+use crate::{Holds, SeenFile, Session, SongSelection, Store};
 
 #[test]
 fn the_download_stage_is_given_the_oldest_wanted_songs_of_ticked_sources_once() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a"), song("b"), song("c")])?;
     list(&store, &OWN, &playlist("pl", "Other"), &[song("d")])?;
     store.set_ticks(&OWN, &[liked()])?;
@@ -61,6 +62,7 @@ fn the_download_stage_is_given_the_oldest_wanted_songs_of_ticked_sources_once() 
 #[test]
 fn a_landed_download_is_downloaded_and_waits_for_its_genre() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a")])?;
     let claimed = store.claim(Stage::Download, 1)?;
     let id = &claimed.first().ok_or("nothing claimed")?.id;
@@ -86,6 +88,7 @@ fn a_landed_download_is_downloaded_and_waits_for_its_genre() -> TestResult {
 #[test]
 fn a_downloaded_song_stays_when_no_source_names_it_any_more() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
     for claimed in store.claim(Stage::Download, 1)? {
         store.settle_download(
@@ -119,6 +122,7 @@ fn candidate(video_id: &str) -> Candidate {
 #[test]
 fn a_held_download_keeps_its_candidates_and_reason_and_is_counted_held() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a")])?;
     list(
         &store,
@@ -164,6 +168,7 @@ fn a_held_download_keeps_its_candidates_and_reason_and_is_counted_held() -> Test
 #[test]
 fn a_failed_download_keeps_its_reason_and_a_later_page_makes_it_wanted_again() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
     let claimed = store.claim(Stage::Download, 2)?;
     let [a, b] = &claimed[..] else {
@@ -229,6 +234,7 @@ fn link_song(url: &str) -> WantedSong {
 #[test]
 fn deciding_a_held_song_makes_it_wanted_with_that_route_and_later_changes_nothing() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     let mut d = link_song("https://example.test/d");
     d.title = "Song d".into();
     list(
@@ -303,6 +309,7 @@ fn deciding_a_held_song_makes_it_wanted_with_that_route_and_later_changes_nothin
 #[test]
 fn deciding_never_removes_the_song_and_refuses_its_keys_in_that_library_only() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     let mut shouted = song("b");
     shouted.title = "SONG A".into();
     list(&store, &OWN, &liked(), &[song("a"), shouted.clone()])?;
@@ -361,6 +368,7 @@ fn land_all(store: &Store, keys: &[&str]) -> Result<(), Box<dyn std::error::Erro
 fn the_genre_stage_gets_waiting_songs_oldest_first_and_settling_sets_the_genre_state() -> TestResult
 {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     land_all(&store, &["a", "b", "c"])?;
 
     let first = store.claim(Stage::Genre, 2)?;
@@ -413,6 +421,7 @@ fn the_genre_stage_gets_waiting_songs_oldest_first_and_settling_sets_the_genre_s
 fn a_song_whose_file_is_gone_is_wanted_again_if_a_source_names_it_and_leaves_otherwise()
 -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     land_all(&store, &["a", "b"])?;
     list(&store, &OWN, &liked(), &[song("a")])?;
     let both = store.claim(Stage::Genre, 2)?;
@@ -435,6 +444,7 @@ fn a_song_whose_file_is_gone_is_wanted_again_if_a_source_names_it_and_leaves_oth
 #[test]
 fn a_page_entrys_route_is_kept_with_its_song_and_claim_hands_it_back_unchanged() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     let link = Route::Link {
         url: "https://music.youtube.com/watch?v=abc".into(),
     };
@@ -463,6 +473,7 @@ fn a_page_entrys_route_is_kept_with_its_song_and_claim_hands_it_back_unchanged()
 #[test]
 fn a_review_decision_replaces_the_route_the_entry_gave() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     let given = Route::Link {
         url: "https://music.youtube.com/watch?v=abc".into(),
     };
@@ -496,6 +507,7 @@ fn a_review_decision_replaces_the_route_the_entry_gave() -> TestResult {
 #[test]
 fn a_wanted_song_listed_again_with_another_route_takes_the_new_one() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list_routed(&store, &OWN, &liked(), &[(song("a"), Route::Search)])?;
     let again = Route::File {
         path: "/Volumes/X/a.mp3".into(),
@@ -514,6 +526,7 @@ fn a_wanted_song_listed_again_with_another_route_takes_the_new_one() -> TestResu
 #[test]
 fn the_state_counts_the_downloads_landed_in_each_of_the_last_thirty_minutes() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     assert!(
         store
             .state(&OWN, 10_000)?
@@ -558,6 +571,7 @@ fn the_state_counts_the_downloads_landed_in_each_of_the_last_thirty_minutes() ->
 #[test]
 fn genres_found_and_files_written_are_counted_and_nothing_else_is() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     store.reconcile(
         &OWN,
         Path::new("/music/Me"),
@@ -573,7 +587,7 @@ fn genres_found_and_files_written_are_counted_and_nothing_else_is() -> TestResul
         .into_iter()
         .map(|song| song.id)
         .collect();
-    store.record_holds(&destination.id, &OWN, &songs, 9_990, Holds::Synced)?;
+    store.record_holds(&destination.id, &OWN, &songs, &[], 9_990, Holds::Synced)?;
     let state = store.state(&OWN, 10_000)?;
     assert!(state.sources.finished.per_minute.is_empty());
     assert!(state.library.finished.per_minute.is_empty());
@@ -597,6 +611,10 @@ fn genres_found_and_files_written_are_counted_and_nothing_else_is() -> TestResul
 #[test]
 fn asking_for_genres_again_makes_only_that_librarys_none_found_songs_wait() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![
+        OWN,
+        LibraryId::Other("Sam".into()),
+    ]))?;
     let sam = LibraryId::Other("Sam".into());
     store.reconcile(
         &OWN,
@@ -622,5 +640,92 @@ fn asking_for_genres_again_makes_only_that_librarys_none_found_songs_wait() -> T
     assert_eq!((genres.waiting, genres.none_found), (1, 0));
     let genres = store.state(&sam, NOW)?.library.genres;
     assert_eq!((genres.waiting, genres.none_found), (0, 1));
+    Ok(())
+}
+
+#[test]
+fn a_song_decided_in_review_keeps_its_decisions_route_when_its_source_lists_it_again() -> TestResult
+{
+    let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+    list_routed(&store, &OWN, &liked(), &[(song("a"), Route::Search)])?;
+    let claimed = store.claim(Stage::Download, 1)?;
+    let id = claimed.first().ok_or("nothing claimed")?.id.clone();
+    store.settle_download(
+        &id,
+        &DownloadOutcome::Held {
+            candidates: vec![candidate("v1")],
+            reason: "no result matched".into(),
+        },
+        NOW,
+    )?;
+    store.decide(&id, &ReviewChoice::Candidate(candidate("v1")))?;
+    list_routed(&store, &OWN, &liked(), &[(song("a"), Route::Search)])?;
+
+    let routes: Vec<Route> = store
+        .claim(Stage::Download, 5)?
+        .into_iter()
+        .map(|claimed| claimed.route)
+        .collect();
+    assert_eq!(
+        routes,
+        [Route::Link {
+            url: "https://music.youtube.com/watch?v=v1".into()
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_download_stage_is_given_no_song_of_a_library_not_marked_found() -> TestResult {
+    let store = Store::open_in_memory()?;
+    let ana = LibraryId::Other("Ana".into());
+    list(&store, &OWN, &liked(), &[song("a")])?;
+    list(&store, &ana, &liked(), &[song("b")])?;
+    store.set_ticks(&OWN, &[liked()])?;
+    store.set_ticks(&ana, &[liked()])?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+
+    let titles = |claimed: Vec<sdl_core::Claimed>| -> Vec<String> {
+        claimed
+            .into_iter()
+            .map(|claimed| claimed.song.title)
+            .collect()
+    };
+    assert_eq!(titles(store.claim(Stage::Download, 5)?), ["Song a"]);
+
+    store.set_session(Session::LibrariesFound(vec![OWN, ana]))?;
+    assert_eq!(titles(store.claim(Stage::Download, 5)?), ["Song b"]);
+    Ok(())
+}
+
+#[test]
+fn the_genre_stage_is_given_no_song_of_a_library_not_marked_found_and_its_row_is_unchanged()
+-> TestResult {
+    let store = Store::open_in_memory()?;
+    let ana = LibraryId::Other("Ana".into());
+    store.set_session(Session::LibrariesFound(vec![OWN, ana.clone()]))?;
+    list(&store, &ana, &liked(), &[song("b")])?;
+    store.set_ticks(&ana, &[liked()])?;
+    let claimed = store.claim(Stage::Download, 5)?;
+    let id = claimed.first().ok_or("nothing claimed")?.id.clone();
+    store.settle_download(
+        &id,
+        &DownloadOutcome::Landed {
+            path: "/music/Ana/Artist/Album/Song b.opus".into(),
+            format: Format::Opus,
+            has_cover: true,
+        },
+        NOW,
+    )?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+
+    assert!(nothing(&store.claim(Stage::Genre, 5)?));
+    let state = store.state(&ana, NOW)?.library;
+    assert_eq!(state.genres.waiting, 1);
+    assert!(state.in_hand.is_none());
+
+    store.set_session(Session::LibrariesFound(vec![OWN, ana]))?;
+    assert_eq!(store.claim(Stage::Genre, 5)?.len(), 1);
     Ok(())
 }

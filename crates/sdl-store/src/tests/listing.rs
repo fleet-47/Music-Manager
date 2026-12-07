@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use sdl_core::{Entry, SourceKind, Stage};
 
 use super::{NOW, OWN, TestResult, liked, links, list, page, playlist, song};
-use crate::Store;
+use crate::{Session, Store};
 
 #[test]
 fn a_store_opened_at_a_path_keeps_what_is_durable_and_uses_the_f14_settings() -> TestResult {
@@ -156,6 +156,7 @@ fn an_entry_given_only_as_a_key_keeps_its_song_in_the_source() -> TestResult {
 #[test]
 fn finishing_a_collected_source_drops_nothing_so_its_songs_only_grow() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &links(), &[song("a")])?;
     list(&store, &OWN, &links(), &[song("b")])?;
 

@@ -26,6 +26,7 @@ fn player(name: &str, uuid: &str, mounted: bool) -> Device {
 #[test]
 fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestResult {
     let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a")])?;
     let claimed = store.claim(Stage::Download, 1)?;
     let id = claimed.first().ok_or("nothing claimed")?.id.clone();
@@ -52,6 +53,7 @@ fn each_piece_of_session_state_is_set_shown_in_the_state_and_cleared() -> TestRe
         bytes: 400,
         estimated: true,
         already: 1,
+        missing: 3,
         free_bytes: Some(900),
         refusal: Some("nothing to write".into()),
     };
@@ -190,6 +192,7 @@ fn session_state_is_not_durable() -> TestResult {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("sdl.db");
     let store = Store::open(&path)?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
     list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
     let claimed = store.claim(Stage::Download, 1)?;
     assert_eq!(claimed.len(), 1);
@@ -227,6 +230,7 @@ fn session_state_is_not_durable() -> TestResult {
     assert!(state.songs_open.is_none() && state.eject.is_none());
     assert!(nothing(&state.players) && nothing(&state.notices));
     assert_eq!(state.tools, ToolsStatus::default());
+    reopened.set_session(Session::LibrariesFound(vec![OWN]))?;
     assert_eq!(
         reopened.claim(Stage::Download, 5)?.len(),
         2,
