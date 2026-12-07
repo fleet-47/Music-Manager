@@ -85,12 +85,13 @@ fn show(destination: Destination, format: Option<Format>) -> Vec<Cmd> {
     }))]
 }
 
-fn plan(bytes: u64, refusal: Option<&str>) -> PlanStatus {
+fn plan(bytes: u64, refusal: Option<&str>, missing: usize) -> PlanStatus {
     PlanStatus::Ready(PlanSummary {
         files: 261,
         bytes,
         estimated: true,
         already: 1_792,
+        missing,
         free_bytes: Some(22_800_000_000),
         refusal: refusal.map(str::to_owned),
     })
@@ -152,7 +153,7 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
     assert!(!shows(&lines, "Keep cover art"), "{lines:#?}");
 
     // The plan gives the summary; Start sends start.
-    let _ = arrive(&mut app, state(Some(plan(1_200_000_000, None)), true));
+    let _ = arrive(&mut app, state(Some(plan(1_200_000_000, None, 0)), true));
     let lines = draw(&mut app)?;
     // The summary wraps, so it is read across its rows.
     assert!(
@@ -178,7 +179,7 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
         let _ = press(&mut app, KeyCode::Tab);
         let _ = press(&mut app, KeyCode::Tab);
         let _ = press(&mut app, KeyCode::Enter);
-        let _ = arrive(&mut app, state(Some(plan(bytes, refusal)), true));
+        let _ = arrive(&mut app, state(Some(plan(bytes, refusal, 0)), true));
         let lines = draw(&mut app)?;
         if let Some(refusal) = refusal {
             assert!(shows(&lines, refusal), "{lines:#?}");
@@ -241,5 +242,22 @@ fn the_form_opens_with_the_lines_remembered_choices_and_says_when_another_librar
     let _ = press(&mut app, KeyCode::Enter);
     let _ = arrive(&mut app, state(Some(PlanStatus::Working), true));
     assert!(!shows(&draw(&mut app)?, "will be merged"));
+    Ok(())
+}
+
+#[test]
+fn the_summary_counts_the_files_not_found_in_the_library_only_when_there_are_some() -> Test {
+    let mut app = app_with(120, 50, state(None, false));
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Enter);
+
+    let _ = arrive(&mut app, state(Some(plan(1_200_000_000, None, 3)), true));
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "3 not found in the library"), "{lines:#?}");
+
+    let _ = arrive(&mut app, state(Some(plan(1_200_000_000, None, 0)), true));
+    let lines = draw(&mut app)?;
+    assert!(!shows(&lines, "not found in the library"), "{lines:#?}");
     Ok(())
 }

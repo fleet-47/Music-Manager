@@ -115,6 +115,12 @@ fn summary(plan: &PlanSummary, name: &str) -> String {
     if let Some(free) = plan.free_bytes {
         text = format!("{text} · {} free on {name}", crate::fmt::bytes(free));
     }
+    if plan.missing > 0 {
+        text = format!(
+            "{text} · {} not found in the library",
+            sdl_core::words::thousands(plan.missing)
+        );
+    }
     text
 }
 
