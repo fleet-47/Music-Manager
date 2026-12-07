@@ -177,7 +177,8 @@ report it; do not substitute another crate or hand-write the capability.
   (matched on YouTube Music: every Spotify song and every link item that is not on
   `music.youtube.com`), *this link* (a `music.youtube.com` item, fetched as given; `sdl-youtube`
   is the one owner of that rule), or *this file* (a file on a player). The store keeps the route
-  with the song and claim hands it back; a Review decision replaces it.
+  with the song and claim hands it back; a Review decision replaces it, and a decided song keeps
+  its decision's route when a source lists it again.
 - **Listed and collected sources.** A *listed* source (Liked Songs, a Spotify playlist, a saved
   link playlist) is listed whole at every sync and can be ticked. A *collected* source (the
   library's `Links`, a player imported from) only ever gains songs: it is always counted, is never
@@ -318,8 +319,9 @@ report it; do not substitute another crate or hand-write the capability.
 - **A sync** to a destination is one session. *Plan* (a destination, the songs to send with their
   files, the choices) gives the sync and its summary: files to write, their size (exact for
   copies, duration × bitrate for conversions), how many are already there in any format, free
-  space, which songs are there, and a refusal in plain words when it cannot start (a folder
-  inside `music_root`; nothing to write). The sync then gives its files as a queue for the stage
+  space, which songs are there, how many chosen songs have no file in the library any more
+  (those are left out and counted, never an error), and a refusal in plain words when it cannot
+  start (a folder inside `music_root`; nothing to write). The sync then gives its files as a queue for the stage
   loop; *write* handles one file (to a `*.part` name then renamed, converted first when a format
   is chosen and the file is not in it; H2); *finish* writes each ticked playlist where its lines
   resolve (`<player>/Music/`, or the folder itself), listing only songs present there with their
@@ -333,12 +335,15 @@ report it; do not substitute another crate or hand-write the capability.
   and **Keep cover art** when converting. Notes: playlists are `.m3u8` files a player must
   support; a Disc shows a changed playlist as a numbered copy; for a player, every sync ends with
   a clean-up that empties its Trash; when the destination was last synced from another library,
-  the two will be merged there. Choices are remembered per destination. Summary `N files, about X
-  GB to copy · M already there · Y GB free on <device>`; Start is unavailable when it does not
+  the two will be merged there. Choices are remembered per destination, at Start: showing a
+  destination and its choices only asks for a plan and saves nothing. Summary `N files, about X
+  GB to copy · M already there · Y GB free on <device>`, and `· K not found in the library` when
+  files are missing; Start is unavailable when it does not
   fit or is refused. Choosing a not-mounted player and continuing mounts it; a failed mount shows
   `diskutil`'s words.
-- **What a destination holds is recorded** in the store after each plan and each sync, with the
-  time, so its line has numbers while unplugged.
+- **What a destination holds is recorded** in the store when a sync ends, with the time, so its
+  line has numbers while unplugged. Only the songs that sync looked for change (F14); a plan
+  records nothing.
 - **Import** (a player as a source) only lists: it answers with pages naming the `.opus`, `.mp3`
   and `.m4a` files under the ticked folders, each a wanted song from the file's tags with the
   route *this file*, and copies nothing itself. A song's key is the player's ID and the file's
@@ -437,7 +442,8 @@ report it; do not substitute another crate or hand-write the capability.
   also an empty one, and the owner's by its name.
 - **A folder that is missing is not an empty library.** When `music_root` or a library's folder is
   not there, that library is not reconciled and the store is left as it is; a notice names the
-  folder that was not found, and no download into that library starts until it is back.
+  folder that was not found, and no download into that library starts until it is back: no
+  stage is handed a song of a library that was not marked found, whichever library is chosen.
 - **One library is chosen for the whole screen.** `l`, or Enter on the Library card, opens the
   chooser: each library with its total, the chosen one marked, and **New library…** (a name, made
   FAT-safe; an existing name is refused under the field). The choice is remembered. Everything on
@@ -494,7 +500,8 @@ report it; do not substitute another crate or hand-write the capability.
   - **Claim** (stage, how many): the download stage gets *wanted* songs named by a ticked source
     or a collected one, or decided, oldest first, each with the route its entry gave or its
     decision set; the genre stage gets *downloaded*, *waiting*
-    songs. Claimed songs are in hand and not given again. **Release** (song) undoes a claim.
+    songs. Neither stage gets a song of a library not marked found (F12). Claimed songs are in
+    hand and not given again. **Release** (song) undoes a claim.
   - **Settle** (song, outcome, the time), one commit; the time of a *landed* and of a genre
     *found* is noted for the session (F1's rate): *landed* → *downloaded*, genre *waiting*; *held* →
     *held*; *failed* → *failed*; genre *found* → *has*; *none* → *none found*; *file gone* → as
@@ -512,8 +519,9 @@ report it; do not substitute another crate or hand-write the capability.
   - **Selection** (library, whole library or these sources): the downloaded songs it names, each
     once, with their files. This is what a destination is sent.
   - **Destinations**: remember one (identity, kind, name, choices, library last synced, free
-    space and size); record the songs of one library it holds, with the time, leaving what it
-    holds of other libraries as recorded; note a file a sync out wrote, with the time.
+    space and size); record, with the time, which of one library's songs a sync looked for there
+    and found or wrote, and which it looked for and did not find: only those songs' records
+    change, and songs it did not look for, and other libraries' songs, stay as recorded; note a file a sync out wrote, with the time.
   - **Review and attention**: held songs with candidates, reasons and sources (one source's on
     request); held and failed songs with reasons.
   - **Session**: set and clear each piece of session state; add and dismiss a notice.

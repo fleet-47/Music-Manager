@@ -69,6 +69,8 @@ pub struct PlanSummary {
     pub estimated: bool,
     /// Files left out because a song with that stem is already there in some format.
     pub already: usize,
+    /// Chosen songs left out because their file is not in the library any more (F10).
+    pub missing: usize,
     /// Free space where the files go; `None` when it is not known (a folder).
     pub free_bytes: Option<u64>,
     /// Why this plan cannot start, in plain words (a folder inside `music_root`; nothing to
@@ -102,6 +104,7 @@ mod tests {
             bytes,
             estimated: false,
             already: 0,
+            missing: 0,
             free_bytes,
             refusal: None,
         };
