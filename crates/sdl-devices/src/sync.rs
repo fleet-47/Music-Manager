@@ -368,6 +368,7 @@ pub fn plan(
     let preset = choice.preset();
     let (mut files, mut already_there) = (Vec::new(), Vec::new());
     let (mut bytes, mut estimated) = (0_u64, false);
+    let mut missing = 0_usize;
     for song in songs {
         if has_dot_name(&song.relative) {
             continue;
@@ -383,7 +384,14 @@ pub fn plan(
             already_there.push(song.id);
             continue;
         }
-        let size = output_size(&song.file, preset)?;
+        let size = match output_size(&song.file, preset) {
+            Ok(size) => size,
+            Err(LibraryError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+                missing = missing.saturating_add(1);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         bytes = bytes.saturating_add(size.bytes);
         estimated |= size.estimated;
         files.push(SyncFile {
@@ -406,6 +414,7 @@ pub fn plan(
         bytes,
         estimated,
         already: already_there.len(),
+        missing,
         free_bytes: match &target {
             Target::Player(device) => Some(device.free_bytes),
             Target::Folder(_) => None,
@@ -610,6 +619,33 @@ mod tests {
         assert_eq!(folder.summary().bytes, 5);
         assert!(!folder.summary().estimated);
         assert_eq!(folder.summary().free_bytes, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_chosen_song_whose_library_file_is_gone_is_left_out_and_counted() -> TestResult {
+        let library = tempfile::tempdir()?;
+        let music_root = tempfile::tempdir()?;
+        let out = tempfile::tempdir()?;
+        let one = song("one", library.path(), "A/Al/one.mp3")?;
+        let two = song("two", library.path(), "A/Al/two.mp3")?;
+        let gone = song("gone", library.path(), "A/Al/gone.mp3")?;
+        let gone_but_there = song("kept", library.path(), "A/Al/kept.mp3")?;
+        put(&out.path().join("A/Al/kept.mp3"), b"x")?;
+        std::fs::remove_file(&gone.file)?;
+        std::fs::remove_file(&gone_but_there.file)?;
+        let planned = plan(
+            Target::Folder(out.path().to_path_buf()),
+            vec![one, gone, two, gone_but_there],
+            Vec::new(),
+            music_root.path(),
+            &DestinationChoice::default(),
+        )?;
+        let summary = planned.summary();
+        assert_eq!((summary.files, summary.missing, summary.already), (2, 1, 1));
+        let queued: Vec<&SongId> = planned.files().iter().map(SyncFile::song).collect();
+        assert_eq!(queued, [&SongId("one".into()), &SongId("two".into())]);
+        assert_eq!(planned.already_there(), [SongId("kept".into())]);
         Ok(())
     }
 
