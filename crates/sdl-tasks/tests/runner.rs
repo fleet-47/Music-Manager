@@ -117,6 +117,8 @@ struct Stand {
     sign_in_gate: Option<Arc<Semaphore>>,
     sign_ins_dropped: Arc<AtomicUsize>,
     choices: Vec<ListChoice>,
+    lists_fail: Option<ErrorInfo>,
+    keychain: Mutex<Option<String>>,
     player_folders: Vec<String>,
     imports: Vec<Page>,
     import_calls: CallLog<(String, Vec<String>, Vec<String>)>,
@@ -144,6 +146,8 @@ impl Stand {
             sign_in_gate: None,
             sign_ins_dropped: Arc::default(),
             choices: Vec::new(),
+            lists_fail: None,
+            keychain: Mutex::new(None),
             player_folders: Vec::new(),
             imports: Vec::new(),
             import_calls: Arc::default(),
@@ -219,7 +223,19 @@ impl Outside for Stand {
     }
 
     fn lists(&self) -> BoxFuture<'_, Result<Vec<ListChoice>, ErrorInfo>> {
-        Box::pin(async { Ok(self.choices.clone()) })
+        Box::pin(async {
+            match &self.lists_fail {
+                Some(info) => Err(info.clone()),
+                None => Ok(self.choices.clone()),
+            }
+        })
+    }
+
+    fn keychain_problem(&self) -> Option<String> {
+        self.keychain
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     fn folders<'a>(&'a self, _player: &'a Device) -> BoxFuture<'a, Result<Vec<String>, ErrorInfo>> {
@@ -2150,5 +2166,134 @@ async fn no_stage_works_on_a_library_that_was_not_found_while_another_is_chosen_
     );
     assert_eq!(genres.load(Ordering::SeqCst), 0);
     assert!(!root.path().join("Ana").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_that_cannot_be_fetched_close_the_sources_form_with_a_notice() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let failed = ErrorInfo {
+        message: "Spotify could not be reached".to_owned(),
+        advice: "Check the connection, then open Sources again.".to_owned(),
+    };
+    let mut stand = Stand::new();
+    stand.lists_fail = Some(failed.clone());
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    screen.commands.send(Command::OpenSources)?;
+    let state = wait_for(&mut screen, |state| !state.notices.is_empty()).await?;
+    assert_eq!(
+        state
+            .notices
+            .iter()
+            .map(|notice| notice.info.clone())
+            .collect::<Vec<_>>(),
+        [failed]
+    );
+    wait_for(&mut screen, |state| state.sources_form.is_none()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_keychain_problem_becomes_one_notice_and_the_form_still_opens() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let stand = Stand::new().choices(vec![choice("liked-songs", "Liked Songs", 5)]);
+    *stand
+        .keychain
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("cannot save".to_owned());
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    screen.commands.send(Command::OpenSources)?;
+    let state = wait_for(&mut screen, |state| {
+        !state.notices.is_empty()
+            && state
+                .sources_form
+                .as_ref()
+                .is_some_and(|form| !form.lists.is_empty())
+    })
+    .await?;
+    assert_eq!(
+        state
+            .notices
+            .iter()
+            .map(|notice| notice.info.message.clone())
+            .collect::<Vec<_>>(),
+        ["The Keychain could not keep your sign-in: cannot save"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rate_limit_ends_the_sync_before_the_import_from_a_player() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("Me"))?;
+    let limited = ErrorInfo::from(sdl_spotify::SpotifyError::RateLimited {
+        retry_after: Some(Duration::from_secs(300)),
+    });
+    let stand = Stand::new()
+        .list("liked-songs", vec![Err(limited)])
+        .import(vec![Page {
+            entries: vec![player_file(
+                "U-1:Music/A/one.opus",
+                "One",
+                "/Volumes/SNOWSKY/Music/A/one.opus",
+            )],
+            unreadable: 0,
+        }]);
+    let calls = Arc::clone(&stand.import_calls);
+    let (_runner, mut screen, store) = start(root.path(), stand).await?;
+    store.set_ticks(
+        &LibraryId::Own,
+        &[Source {
+            id: SourceId("liked-songs".to_owned()),
+            kind: SourceKind::Liked,
+            name: "Liked Songs".to_owned(),
+            address: None,
+        }],
+    )?;
+    screen.commands.send(Command::StartSourcesSync {
+        ticked: vec![SourceId("liked-songs".to_owned())],
+        import: Some(ImportChoice {
+            player: player(),
+            folders: vec!["Music".to_owned()],
+        }),
+    })?;
+    wait_for(&mut screen, |state| !state.notices.is_empty()).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_eject_offer_ends_when_its_player_goes() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = Store::open_in_memory()?;
+    let device = player();
+    let (players_tx, players_rx) = watch::channel::<Arc<[Device]>>(Arc::from(vec![device.clone()]));
+    let (_runner, mut screen, store) = start_world(
+        root.path(),
+        store,
+        None,
+        Stand::new(),
+        jobs(),
+        Tuning::default(),
+        Some(players_rx),
+    )
+    .await?;
+    wait_for(&mut screen, |state| state.players.len() == 1).await?;
+    store.set_session(Session::Eject(Some(device.clone())))?;
+    // A change of the list that keeps the player keeps the offer.
+    players_tx.send(Arc::from(vec![device.clone(), device]))?;
+    let state = wait_for(&mut screen, |state| state.players.len() == 2).await?;
+    assert!(state.eject.is_some());
+    players_tx.send(Arc::from(Vec::new()))?;
+    wait_for(&mut screen, |state| {
+        state.players.is_empty() && state.eject.is_none()
+    })
+    .await?;
     Ok(())
 }

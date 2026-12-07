@@ -56,6 +56,8 @@ struct Progress {
     written: Vec<SongId>,
     there: Vec<SongId>,
     failed: Vec<String>,
+    /// The songs of the files that were tried and could not be written.
+    not_written: Vec<SongId>,
 }
 
 /// The sync's files as a queue for the stage loop.
@@ -96,7 +98,10 @@ impl Queue for SyncQueue {
         match outcome {
             Written::New => progress.written.push(item.song().clone()),
             Written::There => progress.there.push(item.song().clone()),
-            Written::Failed(reason) => progress.failed.push(reason),
+            Written::Failed(reason) => {
+                progress.failed.push(reason);
+                progress.not_written.push(item.song().clone());
+            }
         }
         progress.remaining = progress.remaining.saturating_sub(1);
         if progress.remaining == 0 {
@@ -120,6 +125,7 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
             written: Vec::new(),
             there: Vec::new(),
             failed: Vec::new(),
+            not_written: Vec::new(),
         }),
         store: args.store.clone(),
         destination: args.destination.clone(),
@@ -173,13 +179,9 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
             .chain(&progress.written)
             .cloned()
             .collect();
-        let not_found: Vec<SongId> = sync
-            .files()
-            .iter()
-            .map(SyncFile::song)
-            .filter(|song| !progress.there.contains(song) && !progress.written.contains(song))
-            .cloned()
-            .collect();
+        // Only a file that was tried and could not be written is recorded as not there; one the
+        // sync never reached keeps the record it had.
+        let not_found = progress.not_written.clone();
         (
             ended.is_none() && progress.remaining == 0 && progress.failed.is_empty(),
             there,

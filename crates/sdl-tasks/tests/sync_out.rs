@@ -402,3 +402,46 @@ async fn a_planned_song_that_was_not_written_is_recorded_as_not_there() -> TestR
     assert_eq!(line.songs_there, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_stopped_sync_leaves_the_record_of_the_songs_it_never_tried() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let destination = Destination::folder(out.path());
+    let mut ran = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        destination.clone(),
+        None,
+    )?;
+    // Both songs were recorded there by an earlier sync; this plan is older than that record.
+    let ids: Vec<_> = store
+        .select(&LibraryId::Own, &SongSelection::Whole)?
+        .into_iter()
+        .map(|selected| selected.id)
+        .collect();
+    store.remember_destination(&destination, &DestinationChoice::default(), None, None)?;
+    store.record_holds(
+        &destination.id,
+        &LibraryId::Own,
+        &ids,
+        &[],
+        now()?,
+        Holds::Synced,
+    )?;
+    // Stopped at once with one file at a time: one is written, the other is never tried.
+    ran.parallelism = 1;
+    let (_stop, stopped) = watch::channel(true);
+    assert!(!run_sync(ran, stopped).await.completed);
+    let state = store.state(&LibraryId::Own, now()?)?;
+    let line = state
+        .destinations
+        .lines
+        .first()
+        .ok_or("the destination has no line")?;
+    assert_eq!(line.songs_there, 2);
+    Ok(())
+}

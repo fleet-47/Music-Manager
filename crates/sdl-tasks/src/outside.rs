@@ -42,6 +42,12 @@ pub trait Outside: Send + Sync + 'static {
     /// Drops a sign-in that has begun, freeing its port.
     fn drop_sign_in(&self);
 
+    /// A Keychain failure since this was last asked, in plain words (F4). It never blocks a sync;
+    /// it is asked for from one place and becomes a notice.
+    fn keychain_problem(&self) -> Option<String> {
+        None
+    }
+
     /// Liked Songs and each owned playlist, with counts (F4).
     ///
     /// # Errors
@@ -98,6 +104,8 @@ pub trait Outside: Send + Sync + 'static {
 struct SignIn {
     session: Option<Arc<sdl_spotify::Session>>,
     pending: Option<sdl_spotify::PendingSignIn>,
+    /// The Keychain could not be read when the stored sign-in was tried.
+    keychain_problem: Option<String>,
 }
 
 /// The real world outside: Spotify, `yt-dlp`, players and mise.
@@ -136,9 +144,22 @@ impl Outside for Live {
                     self.sign_in().session = Some(Arc::from(session));
                     Ok(Resumed::SignedIn)
                 }
-                Ok(sdl_spotify::Resumed::BrowserNeeded { .. }) => Ok(Resumed::BrowserNeeded),
+                Ok(sdl_spotify::Resumed::BrowserNeeded { keychain_problem }) => {
+                    self.sign_in().keychain_problem = keychain_problem;
+                    Ok(Resumed::BrowserNeeded)
+                }
                 Err(error) => Err(ErrorInfo::from(error)),
             }
+        })
+    }
+
+    fn keychain_problem(&self) -> Option<String> {
+        let mut sign_in = self.sign_in();
+        sign_in.keychain_problem.take().or_else(|| {
+            sign_in
+                .session
+                .as_ref()
+                .and_then(|session| session.keychain_problem())
         })
     }
 

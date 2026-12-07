@@ -470,17 +470,32 @@ impl Stages {
     }
 }
 
-/// Keeps the players the store holds as current as the watched list.
+/// Keeps the players the store holds as current as the watched list. An eject offer ends when
+/// its player is no longer in the list (F10).
 async fn watch_players(ctx: Ctx, mut players: watch::Receiver<Arc<[Device]>>) {
+    // The first pass only hands the list over: a player can go only once the list changes.
+    let mut changed = false;
     loop {
         let list = players.borrow_and_update().to_vec();
-        if let Err(error) = ctx.store.set_session(Session::Players(list)) {
-            ctx.notice(&failure::store(&error));
+        let kept = ctx
+            .blocking(move |store| {
+                let offered = store.state(&store.chosen_library()?, now_secs())?.eject;
+                let gone = offered
+                    .is_some_and(|offered| !list.iter().any(|device| device.id() == offered.id()));
+                if changed && gone {
+                    store.set_session(Session::Eject(None))?;
+                }
+                store.set_session(Session::Players(list))
+            })
+            .await;
+        if let Err(info) = kept {
+            ctx.notice(&info);
         }
         ctx.touch();
         if players.changed().await.is_err() {
             return;
         }
+        changed = true;
     }
 }
 

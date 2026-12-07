@@ -206,7 +206,8 @@ report it; do not substitute another crate or hand-write the capability.
   a pending sign-in; *finish* accepts until a request carries `code=`, answers "you can close
   this tab", then `parse_response_code` and `request_token`. Dropping a pending sign-in cancels it
   and frees the port. A redirect with `error=` fails with that reason. A Keychain failure never
-  blocks a sync: the session says so once, from one place, and it becomes a notice.
+  blocks a sync: the session says so once, from one place, and it becomes a notice. When the
+  lists cannot be fetched after signing in, the Sources form closes with the notice.
 - Listing: `current_user_playlists` (owner = `me()`), Liked Songs count from the first
   `current_user_saved_tracks` page, songs through rspotify's paginators at 50 a page, one page of
   ours per page of theirs. Local files, episodes and removed songs are left out.
@@ -342,8 +343,10 @@ report it; do not substitute another crate or hand-write the capability.
   fit or is refused. Choosing a not-mounted player and continuing mounts it; a failed mount shows
   `diskutil`'s words.
 - **What a destination holds is recorded** in the store when a sync ends, with the time, so its
-  line has numbers while unplugged. Only the songs that sync looked for change (F14); a plan
-  records nothing.
+  line has numbers while unplugged. Only the songs that sync looked for change (F14): those
+  already there or written are recorded as there, a file that was tried and could not be written
+  as not there, and a file the sync never reached keeps the record it had. A plan records
+  nothing.
 - **Import** (a player as a source) only lists: it answers with pages naming the `.opus`, `.mp3`
   and `.m4a` files under the ticked folders, each a wanted song from the file's tags with the
   route *this file*, and copies nothing itself. A song's key is the player's ID and the file's

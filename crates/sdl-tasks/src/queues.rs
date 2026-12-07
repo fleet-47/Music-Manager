@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -21,16 +21,19 @@ pub struct DownloadQueue {
     store: Store,
     changed: Arc<Notify>,
     config: Arc<Config>,
+    /// One playlist rewrite at a time, so the file written last is from the newest read.
+    playlists: Arc<Mutex<()>>,
 }
 
 impl DownloadQueue {
     /// The queue over `store`; `changed` is told after every change the stage makes to the store.
     #[must_use]
-    pub const fn new(store: Store, changed: Arc<Notify>, config: Arc<Config>) -> Self {
+    pub fn new(store: Store, changed: Arc<Notify>, config: Arc<Config>) -> Self {
         Self {
             store,
             changed,
             config,
+            playlists: Arc::default(),
         }
     }
 }
@@ -40,14 +43,17 @@ impl DownloadQueue {
     /// song that landed as M4A is listed with that extension (F7). It runs on a blocking thread;
     /// a failure is a notice.
     fn rewrite_playlists(&self, landed: &Claimed) {
-        let (store, config, landed, changed) = (
+        let (store, config, landed, changed, playlists) = (
             self.store.clone(),
             Arc::clone(&self.config),
             landed.clone(),
             Arc::clone(&self.changed),
+            Arc::clone(&self.playlists),
         );
         // Detached: the stage does not wait for the playlist files.
         drop(tokio::task::spawn_blocking(move || {
+            // The store is read and the file written under one lock.
+            let _one_at_a_time = playlists.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(info) = sources_sync::rewrite_playlists_naming(&store, &config, &landed)
                 && let Err(error) = store.add_notice(&info)
             {

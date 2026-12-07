@@ -729,3 +729,49 @@ fn the_genre_stage_is_given_no_song_of_a_library_not_marked_found_and_its_row_is
     assert_eq!(store.claim(Stage::Genre, 5)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn a_decided_song_whose_download_failed_keeps_its_decisions_route_when_listed_again() -> TestResult
+{
+    let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+    list_routed(&store, &OWN, &liked(), &[(song("a"), Route::Search)])?;
+    let id = store
+        .claim(Stage::Download, 1)?
+        .first()
+        .ok_or("nothing claimed")?
+        .id
+        .clone();
+    store.settle_download(
+        &id,
+        &DownloadOutcome::Held {
+            candidates: vec![candidate("v1")],
+            reason: "no result matched".into(),
+        },
+        NOW,
+    )?;
+    store.decide(&id, &ReviewChoice::Candidate(candidate("v1")))?;
+    assert_eq!(store.claim(Stage::Download, 1)?.len(), 1);
+    store.settle_download(
+        &id,
+        &DownloadOutcome::Failed {
+            reason: "the video is gone".into(),
+        },
+        NOW,
+    )?;
+    // Listed again, the failed song is wanted again and still goes by the decision.
+    list_routed(&store, &OWN, &liked(), &[(song("a"), Route::Search)])?;
+
+    let routes: Vec<Route> = store
+        .claim(Stage::Download, 5)?
+        .into_iter()
+        .map(|claimed| claimed.route)
+        .collect();
+    assert_eq!(
+        routes,
+        [Route::Link {
+            url: "https://music.youtube.com/watch?v=v1".into()
+        }]
+    );
+    Ok(())
+}

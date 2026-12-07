@@ -57,6 +57,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
         }
     }
     let mut unreadable = 0_usize;
+    let mut rate_limited = false;
     for source in sources {
         let pages = match pages_of(ctx, &library, &source).await {
             Ok(pages) => pages,
@@ -68,10 +69,12 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
         let listed = list(ctx, &library, &source, pages).await;
         unreadable = unreadable.saturating_add(listed.unreadable);
         if listed.rate_limited {
+            rate_limited = true;
             break;
         }
     }
-    if let Some(choice) = import {
+    // A rate limit ends the whole sync (F4): the import does not follow it.
+    if let Some(choice) = import.filter(|_| !rate_limited) {
         match import_source(ctx, &library, choice).await {
             Ok(listed) => unreadable = unreadable.saturating_add(listed.unreadable),
             Err(info) => ctx.notice(&info),
@@ -80,6 +83,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
     if unreadable > 0 {
         ctx.notice(&unreadable_notice(unreadable));
     }
+    crate::forms::report_keychain(ctx);
 }
 
 /// Import from a player (F4, F10): the player is a collected source whose pages name the files

@@ -25,6 +25,18 @@ pub(crate) async fn open_sources(ctx: &Ctx) {
             ctx.update_sources_form(|form| form.sign_in = SignInState::NeedsBrowser);
         }
     }
+    report_keychain(ctx);
+}
+
+/// A Keychain failure is reported here and nowhere else (F4): one notice, and nothing stops.
+pub(crate) fn report_keychain(ctx: &Ctx) {
+    if let Some(reason) = ctx.outside.keychain_problem() {
+        ctx.notice(&sdl_core::ErrorInfo {
+            message: format!("The Keychain could not keep your sign-in: {reason}"),
+            advice: "Everything still works; you may be asked to sign in again next time."
+                .to_owned(),
+        });
+    }
 }
 
 /// Continues to the browser sign-in: the browser opens and the answer is waited for.
@@ -41,16 +53,19 @@ pub(crate) async fn continue_sign_in(ctx: &Ctx) {
             ctx.update_sources_form(|form| form.sign_in = SignInState::NeedsBrowser);
         }
     }
+    report_keychain(ctx);
 }
 
-/// Signed in: the lists are fetched and put in the form.
+/// Signed in: the lists are fetched and put in the form. When they cannot be fetched the form
+/// closes with the notice, so it never waits for lists that will not come.
 async fn signed_in(ctx: &Ctx) {
     ctx.update_sources_form(|form| form.sign_in = SignInState::SignedIn);
     let mut lists = match ctx.outside.lists().await {
         Ok(lists) => lists,
         Err(info) => {
             ctx.notice(&info);
-            Vec::new()
+            ctx.set_sources_form(None);
+            return;
         }
     };
     ctx.remember_lists(lists.clone());
