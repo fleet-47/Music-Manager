@@ -65,6 +65,7 @@ struct SyncQueue {
     progress: Mutex<Progress>,
     store: Store,
     destination: Destination,
+    library: LibraryId,
     changed: Arc<Notify>,
     done: Notify,
 }
@@ -91,6 +92,20 @@ impl Queue for SyncQueue {
         if matches!(outcome, Written::New) {
             self.store
                 .note_written(&self.destination.id, now_secs())
+                .map_err(|error| failure::store(&error))?;
+        }
+        // A file that is there is recorded at once, so the destination's numbers move while the
+        // sync runs and a sync that is cut off has still recorded what it wrote.
+        if matches!(outcome, Written::New | Written::There) {
+            self.store
+                .record_holds(
+                    &self.destination.id,
+                    &self.library,
+                    std::slice::from_ref(item.song()),
+                    &[],
+                    now_secs(),
+                    Holds::Scanned,
+                )
                 .map_err(|error| failure::store(&error))?;
             self.changed.notify_one();
         }
@@ -129,6 +144,7 @@ pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd
         }),
         store: args.store.clone(),
         destination: args.destination.clone(),
+        library: args.library.clone(),
         changed: Arc::clone(&args.changed),
         done: Notify::new(),
     });

@@ -445,3 +445,54 @@ async fn a_stopped_sync_leaves_the_record_of_the_songs_it_never_tried() -> TestR
     assert_eq!(line.songs_there, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn each_file_is_recorded_as_there_when_it_is_written_not_at_the_syncs_end() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let (store, library) = library_with_two_songs(root.path())?;
+    let mut args = args(
+        &store,
+        &library,
+        root.path(),
+        Target::Folder(out.path().to_path_buf()),
+        Destination::folder(out.path()),
+        None,
+    )?;
+    args.parallelism = 1;
+    // Once planned, B's file becomes a pipe that holds its copy, so the sync cannot end.
+    let pipe = store
+        .select(&LibraryId::Own, &SongSelection::Whole)?
+        .into_iter()
+        .map(|selected| selected.file)
+        .find(|file| file.ends_with("B.opus"))
+        .ok_or("no B")?;
+    std::fs::remove_file(&pipe)?;
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()?
+            .success()
+    );
+    let (_stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run_sync(args, stopped));
+    let seen = async {
+        loop {
+            let state = store.state(&LibraryId::Own, now()?)?;
+            if let Some(line) = state.destinations.lines.first()
+                && line.songs_there == 1
+            {
+                return Ok::<_, Box<dyn std::error::Error>>(line.to_copy());
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let during = tokio::time::timeout(Duration::from_secs(3), seen).await;
+    running.abort();
+    drop(std::fs::OpenOptions::new().write(true).open(&pipe)?);
+    assert_eq!(
+        during.map_err(|_| "A was never recorded while the sync ran")??,
+        1
+    );
+    Ok(())
+}

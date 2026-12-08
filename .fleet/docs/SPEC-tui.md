@@ -342,11 +342,13 @@ report it; do not substitute another crate or hand-write the capability.
   files are missing; Start is unavailable when it does not
   fit or is refused. Choosing a not-mounted player and continuing mounts it; a failed mount shows
   `diskutil`'s words.
-- **What a destination holds is recorded** in the store when a sync ends, with the time, so its
-  line has numbers while unplugged. Only the songs that sync looked for change (F14): those
-  already there or written are recorded as there, a file that was tried and could not be written
-  as not there, and a file the sync never reached keeps the record it had. A plan records
-  nothing.
+- **What a destination holds is recorded** in the store, with the time, so its line has numbers
+  while unplugged and they move while a sync runs. A plan for a destination the store already
+  knows records what it found: the songs already there as there, the songs to write as not
+  there. A sync records each file as there the moment it is written or found there, and at its
+  end a file that was tried and could not be written as not there. Only the songs looked for
+  change (F14); a file a sync never reached keeps the record it had. A plan for a destination
+  never synced to saves nothing.
 - **Import** (a player as a source) only lists: it answers with pages naming the `.opus`, `.mp3`
   and `.m4a` files under the ticked folders, each a wanted song from the file's tags with the
   route *this file*, and copies nothing itself. A song's key is the player's ID and the file's

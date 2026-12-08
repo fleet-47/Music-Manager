@@ -2503,3 +2503,37 @@ async fn dropping_the_runner_during_the_reconcile_stops_it_and_nothing_partial_i
     assert_eq!(after_release(&release.0, &store).await?, before);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_plan_for_a_known_destination_records_what_it_found_there() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = library_with_two_songs(root.path())?;
+    let out = tempfile::tempdir()?;
+    // The folder is known from an earlier sync, and A.opus was put there by other means.
+    store.remember_destination(
+        &Destination::folder(out.path()),
+        &DestinationChoice::default(),
+        None,
+        None,
+    )?;
+    std::fs::create_dir_all(out.path().join("Band/Record"))?;
+    std::fs::write(out.path().join("Band/Record/A.opus"), b"audio")?;
+    let (_runner, mut screen, _store) = start_with(root.path(), store, None, Stand::new()).await?;
+    wait_for(&mut screen, |state| state.library.genres.has == 2).await?;
+    screen.commands.send(Command::OpenDestinations)?;
+    wait_for(&mut screen, |state| state.destinations_form.is_some()).await?;
+    screen
+        .commands
+        .send(answer(out.path(), DestinationChoice::default()))?;
+    let state = wait_for(&mut screen, |state| {
+        state
+            .destinations
+            .lines
+            .first()
+            .is_some_and(|line| line.songs_there == 1)
+    })
+    .await?;
+    let line = state.destinations.lines.first().ok_or("no line")?;
+    assert_eq!((line.songs_there, line.to_copy()), (1, 1));
+    Ok(())
+}

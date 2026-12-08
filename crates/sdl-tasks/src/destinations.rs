@@ -5,13 +5,13 @@ use std::sync::atomic::Ordering;
 
 use sdl_core::{
     Destination, DestinationAnswer, DestinationChoice, DestinationKind, Device, ErrorInfo, Library,
-    LibraryId, Place, PlanStatus,
+    LibraryId, Place, PlanStatus, SongId,
 };
 use sdl_devices::{DestinationSync, SendPlaylist, SendSong, Target, plan};
-use sdl_store::{DiskSpace, SongSelection, Store};
+use sdl_store::{DiskSpace, Holds, SongSelection, Store};
 
-use crate::failure;
 use crate::runner::{Ctx, chosen};
+use crate::{failure, now_secs};
 
 /// A sync that is planned and waits for Start.
 pub(crate) struct Planned {
@@ -166,6 +166,32 @@ fn work_out(
     };
     let sync = plan(target, songs, playlists, &config.music_root, choice)
         .map_err(|error| failure::devices(&error))?;
+    // A destination the store already knows gets what the plan found recorded, so its line is
+    // right before any sync. One never synced to is not known yet: nothing is saved for it (F10).
+    let known = store
+        .state(library, now_secs())
+        .map_err(store_error)?
+        .destinations
+        .lines
+        .iter()
+        .any(|line| line.destination.id == destination.id);
+    if known {
+        let to_write: Vec<SongId> = sync
+            .files()
+            .iter()
+            .map(|file| file.song().clone())
+            .collect();
+        store
+            .record_holds(
+                &destination.id,
+                library,
+                sync.already_there(),
+                &to_write,
+                now_secs(),
+                Holds::Scanned,
+            )
+            .map_err(store_error)?;
+    }
     Ok(sync)
 }
 
