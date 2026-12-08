@@ -63,7 +63,7 @@ fn each_source_has_a_line_with_glyph_name_total_bar_and_its_trailing_mark() -> T
     // Every kind has its own glyph.
     assert!(sources_part(row("Road trip")?).contains('≣'));
     assert!(sources_part(row("Synthwave mix")?).contains('▶'));
-    assert!(sources_part(row("Links")?).contains('⎘'));
+    assert!(sources_part(row("Links")?).contains('↗'));
     assert!(sources_part(row("SNOWSKY")?).contains('⇤'));
     // All songs downloaded: the done mark, and no held count.
     let road = sources_part(row("Road trip")?);

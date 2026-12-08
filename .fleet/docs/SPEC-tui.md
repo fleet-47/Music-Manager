@@ -35,7 +35,7 @@ report it; do not substitute another crate or hand-write the capability.
   rows drops whole parts.
 - **Every card shows**, in order: (1) its name in the border, and a mark on the border's right
   (Sources `⚑ N` while songs are held; Library `⠹ genres` while the genre stage has a song in
-  hand; Destinations `● <name>` for a plugged-in player and `✧ N` while N songs wait for a
+  hand; Destinations `● <name>` for a plugged-in player and `⧗ N genres` while N songs wait for a
   genre); (2) a large song total with the count in each state beside it, glyph and number;
   (3) one bar split by state, the rest unfilled; (4) what is in hand now (the songs downloading,
   or `Listing <source>`), with the rate (`17/min`) and time left (`◷ 3 m`) on the right;
@@ -46,15 +46,15 @@ report it; do not substitute another crate or hand-write the capability.
 - **The chosen card speaks**: every card shows glyph and number (`✓ 2,053`); the chosen card adds
   the word (`✓ 2,053 downloaded`), wrapped when narrow, and the key before each action.
 - **Sources card**: total = songs the ticked sources name. States `✓` downloaded, `⚑` held, `✗`
-  failed, `○` queued. Lines: Liked Songs `♥`, each ticked Spotify playlist `≣`, each saved link
-  playlist `▶`, single links `⎘ Links`, a player imported from `⇤`. Trailing mark: `⚑ N` when it
+  failed, `⧗` queued. Lines: Liked Songs `♥`, each ticked Spotify playlist `≣`, each saved link
+  playlist `▶`, single links `↗ Links`, a player imported from `⇤`. Trailing mark: `⚑ N` when it
   has held songs, else `✓` when all are downloaded, else nothing.
-- **Library card**: border `Library · <name> ▾`. Total = songs in the chosen library. States `✦`
-  has its genre, `✧` waiting, `⊘` asked and none found. No lines.
+- **Library card**: border `Library · <name> ▾`. Total = songs in the chosen library. States `✓`
+  has its genre, `⧗` waiting, `∅` asked and none found. No lines.
 - **Destinations card**: the total and bar are the chosen destination's: songs its selection
-  names, `✓` there, `○` to copy; for a player, a storage meter (`▰▱`) and its free space. Lines:
+  names, `✓` there, `⧗` to copy; for a player, a storage meter (`▰▱`) and its free space. Lines:
   each player (`●` plugged in, `○` not) and folder (`▸`) with its format, songs there, small bar,
-  and `○ N` to copy or its last sync's date. The chosen destination is the line the keyboard is
+  and `⧗ N` to copy or its last sync's date. The chosen destination is the line the keyboard is
   on; at start the plugged-in player, else the one last synced.
 - **Card state**, by its border: the chosen card is filled (`surface0`), heavy, with `›` before
   its name. Colour: `yellow` when it waits for the owner (Sources with held or failed songs;
@@ -62,7 +62,7 @@ report it; do not substitute another crate or hand-write the capability.
   when not.
 - **The bar** is a small widget of our own: parts (a count and a colour) and a total; every
   non-zero part gets at least one cell; the rest share by size.
-- **The large total** uses `tui-big-text` 0.8 when the card's inner height is 16 rows or more,
+- **The large total** is drawn with a digit widget of our own (three rows of box-drawing lines) when the card's inner height is 16 rows or more,
   else bold text.
 - **Rate and time left** come from the state: the store notes the time of every settle, and the
   state carries, per card, the songs its stage finished in each of the last 30 minutes. Songs

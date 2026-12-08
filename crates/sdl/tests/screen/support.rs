@@ -83,3 +83,127 @@ pub fn press(app: &mut App, code: KeyCode) -> Vec<Cmd> {
         Instant::now(),
     )
 }
+
+/// A song in hand.
+pub fn song(title: &str, artist: &str) -> sdl_core::WantedSong {
+    sdl_core::WantedSong {
+        source: sdl_core::SongSource::Spotify {
+            track_id: title.to_owned(),
+        },
+        title: title.to_owned(),
+        artists: vec![artist.to_owned()],
+        album: None,
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        date: None,
+        isrc: None,
+        duration: None,
+        cover_url: None,
+    }
+}
+
+/// A state as a live run has it: about 2,000 songs, some queued, held and failed, five sources,
+/// two destinations, four songs downloading and one getting its genre, and a rate.
+pub fn busy() -> State {
+    use sdl_core::{
+        Destination, DestinationId, DestinationKind, DestinationLine, DestinationsCard, Finished,
+        LibraryCard, LibraryGenres, LibraryId, LibrarySummary, SourceCounts, SourceId, SourceKind,
+        SourceLine, SourcesCard,
+    };
+    let source = |kind, name: &str, downloaded, held, failed, queued| SourceLine {
+        id: SourceId(name.to_owned()),
+        kind,
+        name: name.to_owned(),
+        counts: SourceCounts {
+            downloaded,
+            held,
+            failed,
+            queued,
+        },
+        last_sync: None,
+        being_listed: false,
+    };
+    let destination = |kind, name: &str, plugged_in, there| DestinationLine {
+        destination: Destination {
+            id: DestinationId(name.to_owned()),
+            kind,
+            name: name.to_owned(),
+        },
+        plugged_in,
+        choice: sdl_core::DestinationChoice::default(),
+        other_library: None,
+        songs_in_selection: 2_053,
+        songs_there: there,
+        free_bytes: Some(22_800_000_000),
+        size_bytes: Some(64_000_000_000),
+        last_sync: None,
+        last_scan: None,
+    };
+    let minutes: Vec<u32> = (0..30_u32)
+        .map(|at| {
+            at.saturating_mul(7)
+                .checked_rem(13)
+                .unwrap_or(0)
+                .saturating_add(8)
+        })
+        .collect();
+    State {
+        chosen: LibraryId::Own,
+        libraries: vec![LibrarySummary {
+            id: LibraryId::Own,
+            name: "Me".to_owned(),
+            songs: 2_053,
+            reachable: true,
+        }]
+        .into(),
+        sources: SourcesCard {
+            counts: SourceCounts {
+                downloaded: 2_053,
+                held: 143,
+                failed: 3,
+                queued: 15,
+            },
+            lines: vec![
+                source(SourceKind::Liked, "Liked Songs", 1_900, 131, 2, 12),
+                source(SourceKind::SpotifyPlaylist, "Road trip", 31, 0, 0, 0),
+                source(SourceKind::LinkPlaylist, "Synthwave mix", 10, 2, 0, 2),
+                source(SourceKind::SingleLinks, "Links", 2, 0, 1, 1),
+                source(SourceKind::Player, "SNOWSKY", 110, 10, 0, 0),
+            ]
+            .into(),
+            in_hand: vec![
+                song("Judy Is a Punk", "Ramones"),
+                song("Heart of Glass", "Blondie"),
+                song("Once in a Lifetime", "Talking Heads"),
+                song("Marquee Moon", "Television"),
+            ],
+            downloads_paused: false,
+            finished: Finished {
+                per_minute: minutes.clone().into(),
+            },
+        },
+        library: LibraryCard {
+            genres: LibraryGenres {
+                has: 1_802,
+                waiting: 240,
+                none_found: 11,
+            },
+            in_hand: Some(song("Psycho Killer", "Talking Heads")),
+            finished: Finished {
+                per_minute: minutes.into(),
+            },
+        },
+        destinations: DestinationsCard {
+            lines: vec![
+                destination(DestinationKind::Player, "SNOWSKY", true, 1_792),
+                destination(DestinationKind::Folder, "Music-converted", false, 2_053),
+            ]
+            .into(),
+            waiting_for_genre: 240,
+            sync_out_running: false,
+            finished: Finished::default(),
+        },
+        ..State::default()
+    }
+}

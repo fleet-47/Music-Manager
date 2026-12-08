@@ -25,7 +25,7 @@ fn the_chosen_sources_card_shows_its_total_its_four_states_and_the_key_of_each_a
         "✓ 2,053 downloaded",
         "⚑ 143 held",
         "✗ 3 failed",
-        "○ 15 queued",
+        "⧗ 15 queued",
     ] {
         assert!(shows(&lines, state), "{state}: {lines:#?}");
     }

@@ -14,6 +14,7 @@ use tui_scrollbar::{ScrollBar, ScrollLengths};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::app::{Anchor, App, EjectPopup, Hits, Popup, PopupTarget, describe};
+use crate::glyph;
 use crate::keys::HELP;
 use crate::theme::Theme;
 
@@ -68,14 +69,14 @@ fn attention_content(state: &State, theme: Theme) -> Content {
         songs
             .into_iter()
             .map(|song| {
-                let style = match song.kind {
-                    AttentionKind::Held => theme.attention(),
-                    AttentionKind::Failed => theme.failed(),
+                let (mark, style) = match song.kind {
+                    AttentionKind::Held => (glyph::HELD, theme.attention()),
+                    AttentionKind::Failed => (glyph::FAILED, theme.failed()),
                 };
                 let who = if song.artist.is_empty() {
-                    song.title
+                    format!("{mark} {}", song.title)
                 } else {
-                    format!("{} · {}", song.title, song.artist)
+                    format!("{mark} {} · {}", song.title, song.artist)
                 };
                 vec![
                     Line::styled(who, style),

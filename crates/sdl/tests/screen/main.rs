@@ -9,6 +9,8 @@ mod destinations_card;
 mod destinations_form;
 mod eject;
 mod footer_and_help;
+mod glyphs;
+mod height;
 mod layout;
 mod library_card;
 mod library_chooser;

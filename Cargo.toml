@@ -58,4 +58,3 @@ tachyonfx = { version = "0.25.2", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 uuid = { version = "1", features = ["v4"] }
-tui-big-text = "0.8"

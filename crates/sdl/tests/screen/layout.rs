@@ -49,7 +49,7 @@ fn three_cards_side_by_side_share_the_width_five_three_five_over_the_full_height
         );
     }
     // Full height above the footer: the bottom borders are on row 28 of 30.
-    assert_eq!(row_of(&lines, "┗"), Some(28));
+    assert!(columns_of(&lines, 28, "┗").contains(&0), "{lines:#?}");
     assert_eq!(row_of(&lines, "└"), Some(28));
     Ok(())
 }

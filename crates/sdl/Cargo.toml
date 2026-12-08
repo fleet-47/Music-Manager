@@ -18,7 +18,6 @@ tui-popup.workspace = true
 tui-scrollview.workspace = true
 tui-scrollbar.workspace = true
 tachyonfx.workspace = true
-tui-big-text.workspace = true
 open.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "signal", "sync", "time"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

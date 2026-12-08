@@ -4,12 +4,12 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
-use ratatui::text::{Line, Span, Text};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Sparkline, Wrap};
 use sdl_core::words::thousands;
-use tui_big_text::{BigText, PixelSize};
 
 use super::bar::Bar;
+use super::digits::{self, BigNumber};
 use crate::theme::Theme;
 
 /// No-break space: keeps a glyph, its number and its word on one line when a row wraps.
@@ -78,8 +78,8 @@ pub struct CardSpec {
     pub rate: Option<String>,
     /// Songs finished in each of the last minutes, for the rate graph.
     pub graph: Vec<u64>,
-    /// What is in hand, or the storage meter: under the bar.
-    pub hand: Option<Text<'static>>,
+    /// What is in hand, one line each, or the storage meter: under the bar.
+    pub hand: Vec<Line<'static>>,
     /// One line per source or destination.
     pub lines: Vec<LineSpec>,
     /// What the keys do here, as key and words.
@@ -177,18 +177,21 @@ fn line_rows(line: &LineSpec, columns: Columns, theme: Theme) -> u16 {
         .max(1)
 }
 
-/// Draw the first `shown` lines from `area`'s top; the rows used.
+/// Draw the first `shown` lines from `area`'s top, `gap` rows apart; the rows used.
 fn draw_lines(
     frame: &mut Frame,
     area: Rect,
     lines: &[LineSpec],
-    shown: usize,
+    (shown, gap): (usize, u16),
     columns: Columns,
     theme: Theme,
     mut record: impl FnMut(Rect, usize),
 ) -> u16 {
     let mut y = area.y;
     for (at, line) in lines.iter().enumerate().take(shown) {
+        if at > 0 {
+            y = y.saturating_add(gap);
+        }
         let rows = line_rows(line, columns, theme);
         record(Rect::new(area.x, y, area.width, rows), at);
         if line.selected {
@@ -234,71 +237,114 @@ fn draw_lines(
     y.saturating_sub(area.y)
 }
 
+/// How much of what is in hand a card shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandShown {
+    /// None of it.
+    Not,
+    /// The first line, and how many more there are.
+    Summed,
+    /// One line each.
+    Full,
+}
+
 /// What a card with `room` rows left under its bar shows of the parts that can be dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Plan {
     /// What is in hand.
-    hand: bool,
-    /// The rate graph.
-    graph: bool,
+    hand: HandShown,
+    /// Rows of the rate graph; none drops it.
+    graph: u16,
     /// How many lines are listed.
     lines: usize,
     /// Whether the list's last row says how many more there are.
     more: bool,
+    /// Blank rows between two lines of the list.
+    gap: u16,
+    /// Whether a blank row sets the list apart from what is above it.
+    apart: bool,
 }
 
-/// Whole parts drop in this order: the rate graph, then the lines, then what is in hand. When not
-/// every line fits, the last row of the list says how many more there are.
-fn plan(room: u16, hand: u16, graph: u16, heights: &[u16]) -> Plan {
+/// The rows each part asks for.
+#[derive(Debug, Clone, Copy)]
+struct Asks {
+    /// What is in hand summed up, and in full; none when there is nothing.
+    summed: u16,
+    full: u16,
+    /// Whether there is a rate graph, and the most rows it may grow to.
+    graph: bool,
+    graph_most: u16,
+}
+
+/// Whole parts drop in this order: the rate graph, then the lines, then what is in hand; what
+/// is in hand is summed up on its first row before it drops. When not every line fits, the last
+/// row of the list says how many more there are. Rows to spare go, in order, to a blank row
+/// between the lines of the list, to what is in hand in full, to a taller rate graph, and to a
+/// blank row above the list. The graph stays straight under the rate it draws.
+fn plan(room: u16, asks: Asks, heights: &[u16]) -> Plan {
     let all = heights
         .iter()
         .fold(0_u16, |sum, rows| sum.saturating_add(*rows));
-    let everything = Plan {
-        hand: hand > 0,
-        graph: graph > 0,
-        lines: heights.len(),
+    let hand = if asks.summed > 0 {
+        HandShown::Summed
+    } else {
+        HandShown::Not
+    };
+    let nothing = Plan {
+        hand: HandShown::Not,
+        graph: 0,
+        lines: 0,
         more: false,
+        gap: 0,
+        apart: false,
     };
-    if hand.saturating_add(graph).saturating_add(all) <= room {
-        return everything;
+    if asks.summed > room {
+        return nothing;
     }
-    let no_graph = Plan {
-        graph: false,
-        ..everything
-    };
-    if hand.saturating_add(all) <= room {
-        return no_graph;
-    }
-    if hand > room {
-        return Plan {
-            hand: false,
-            graph: false,
-            lines: 0,
-            more: false,
-        };
-    }
-    // The list takes what is left, and its last row says how many lines it leaves out.
-    let left = room.saturating_sub(hand).saturating_sub(1);
-    if left == 0 {
-        return Plan {
-            lines: 0,
-            ..no_graph
-        };
-    }
-    let mut used = 0_u16;
-    let mut lines = 0_usize;
-    for rows in heights {
-        if used.saturating_add(*rows) > left {
-            break;
+    if asks.summed.saturating_add(all) > room {
+        // The list takes what is left, and its last row says how many lines it leaves out.
+        let left = room.saturating_sub(asks.summed).saturating_sub(1);
+        if left == 0 {
+            return Plan { hand, ..nothing };
         }
-        used = used.saturating_add(*rows);
-        lines = lines.saturating_add(1);
+        let mut used = 0_u16;
+        let mut lines = 0_usize;
+        for rows in heights {
+            if used.saturating_add(*rows) > left {
+                break;
+            }
+            used = used.saturating_add(*rows);
+            lines = lines.saturating_add(1);
+        }
+        return Plan {
+            hand,
+            lines,
+            more: true,
+            ..nothing
+        };
     }
-    Plan {
-        lines,
-        more: true,
-        ..no_graph
+    let mut spare = room.saturating_sub(asks.summed).saturating_sub(all);
+    let mut plan = Plan {
+        hand,
+        lines: heights.len(),
+        ..nothing
+    };
+    let gaps = u16::try_from(heights.len().saturating_sub(1)).unwrap_or(u16::MAX);
+    if gaps > 0 && gaps <= spare {
+        plan.gap = 1;
+        spare = spare.saturating_sub(gaps);
     }
+    let more_hand = asks.full.saturating_sub(asks.summed);
+    if asks.summed > 0 && more_hand <= spare {
+        plan.hand = HandShown::Full;
+        spare = spare.saturating_sub(more_hand);
+    }
+    if asks.graph && spare > 0 {
+        plan.graph = spare.min(asks.graph_most.max(1));
+        spare = spare.saturating_sub(plan.graph);
+    }
+    plan.apart = spare > 0 && plan.lines > 0 && (plan.graph > 0 || plan.hand != HandShown::Not);
+    plan
 }
 
 /// The card's frame: its border tells the card's state, its name is in the border and the mark on
@@ -349,36 +395,32 @@ fn frame_of(spec: &CardSpec, chosen: bool, theme: Theme) -> Block<'static> {
     }
 }
 
-/// Rows inside a card from which the total is drawn large, and how many rows large digits take.
+/// Rows inside a card from which the total is drawn large.
 const BIG_FROM: u16 = 16;
-const BIG_ROWS: u16 = 4;
 
 /// Draw the large total at the top of `inner`: large digits when the card has the rows and the
 /// width for them, else bold text. The rows it took.
 fn draw_total(frame: &mut Frame, inner: Rect, total: u64, theme: Theme) -> u16 {
     let digits = num(total);
-    // A large digit is four columns wide; the word "songs" follows it.
-    let big_width = u16::try_from(digits.chars().count())
-        .unwrap_or(u16::MAX)
-        .saturating_mul(4);
+    let big = BigNumber {
+        text: &digits,
+        style: theme.emphasis(),
+    };
+    let big_width = big.width();
+    // The word "songs" follows the number on its last row.
     let word_width = 6;
     if inner.height >= BIG_FROM && big_width.saturating_add(word_width) <= inner.width {
-        let big = BigText::builder()
-            .pixel_size(PixelSize::Quadrant)
-            .style(theme.emphasis())
-            .lines(vec![Line::from(digits)])
-            .build();
-        frame.render_widget(big, Rect::new(inner.x, inner.y, big_width, BIG_ROWS));
+        frame.render_widget(big, Rect::new(inner.x, inner.y, big_width, digits::ROWS));
         frame.render_widget(
             Line::styled("songs", theme.secondary()),
             Rect::new(
                 inner.x.saturating_add(big_width).saturating_add(1),
-                inner.y.saturating_add(BIG_ROWS.saturating_sub(1)),
+                inner.y.saturating_add(digits::ROWS.saturating_sub(1)),
                 word_width.saturating_sub(1),
                 1,
             ),
         );
-        return BIG_ROWS;
+        return digits::ROWS;
     }
     let line = Line::from(vec![
         Span::styled(digits, theme.emphasis().bold()),
@@ -410,17 +452,41 @@ fn draw_head(frame: &mut Frame, inner: Rect, spec: &CardSpec, chosen: bool, them
     bar_y.saturating_add(1)
 }
 
-/// What is in hand, as a paragraph and its rows, in the width the rate leaves.
-fn hand_of(spec: &CardSpec, width_left: u16) -> Option<(Paragraph<'static>, u16)> {
-    (spec.hand.is_some() || spec.rate.is_some()).then(|| {
-        let text = spec.hand.clone().unwrap_or_default();
-        let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });
-        let rows = u16::try_from(paragraph.line_count(width_left))
-            .unwrap_or(u16::MAX)
-            .max(1);
-        (paragraph, rows)
+/// What is in hand in the width the rate leaves: summed up (its first line and how many more
+/// there are) and in full (one line each), each with the rows it takes.
+struct Hand {
+    summed: (Paragraph<'static>, u16),
+    full: (Paragraph<'static>, u16),
+}
+
+fn rows_of(paragraph: Paragraph<'static>, width: u16) -> (Paragraph<'static>, u16) {
+    let rows = u16::try_from(paragraph.line_count(width))
+        .unwrap_or(u16::MAX)
+        .max(1);
+    (paragraph, rows)
+}
+
+fn hand_of(spec: &CardSpec, width_left: u16, theme: Theme) -> Option<Hand> {
+    (!spec.hand.is_empty() || spec.rate.is_some()).then(|| {
+        let full = Paragraph::new(spec.hand.clone()).wrap(Wrap { trim: true });
+        let more = spec.hand.len().saturating_sub(1);
+        let summed = match spec.hand.first() {
+            Some(first) if more > 0 => {
+                let mut line = first.clone();
+                line.push_span(Span::styled(format!(" +{more} more"), theme.secondary()));
+                Paragraph::new(line).wrap(Wrap { trim: true })
+            }
+            _ => full.clone(),
+        };
+        Hand {
+            summed: rows_of(summed, width_left),
+            full: rows_of(full, width_left),
+        }
     })
 }
+
+/// Rows of a card's inside for each row its rate graph may grow to.
+const GRAPH_SHARE: u16 = 8;
 
 /// Draw `spec` in `rect`; the places the lines were drawn, for the mouse.
 pub fn draw(
@@ -456,15 +522,19 @@ pub fn draw(
         .as_ref()
         .map_or(0, |rate| width(rate).saturating_add(1));
     let hand_width = inner.width.saturating_sub(rate_width).max(1);
-    let hand = hand_of(spec, hand_width);
+    let hand = hand_of(spec, hand_width, theme);
     let columns = columns(&spec.lines, inner.width);
     let heights: Vec<u16> = spec
         .lines
         .iter()
         .map(|line| line_rows(line, columns, theme))
         .collect();
-    let graph_rows = u16::from(!spec.graph.is_empty());
-    let hand_rows = hand.as_ref().map_or(0, |(_, rows)| *rows);
+    let asks = Asks {
+        summed: hand.as_ref().map_or(0, |hand| hand.summed.1),
+        full: hand.as_ref().map_or(0, |hand| hand.full.1),
+        graph: !spec.graph.is_empty(),
+        graph_most: inner.height.checked_div(GRAPH_SHARE).unwrap_or(1),
+    };
     // The list starts at the first line that keeps the line the keyboard is on in view.
     let selected = spec
         .lines
@@ -472,19 +542,18 @@ pub fn draw(
         .position(|line| line.selected)
         .unwrap_or(0);
     let mut first = 0_usize;
-    let mut plan = plan(room, hand_rows, graph_rows, &heights);
+    let mut plan = plan(room, asks, &heights);
     while selected >= first.saturating_add(plan.lines) && first < selected {
         first = first.saturating_add(1);
-        plan = self::plan(
-            room,
-            hand_rows,
-            graph_rows,
-            heights.get(first..).unwrap_or_default(),
-        );
+        plan = self::plan(room, asks, heights.get(first..).unwrap_or_default());
     }
-    if plan.hand
-        && let Some((paragraph, rows)) = hand
-    {
+    let shown = hand.and_then(|hand| match plan.hand {
+        HandShown::Not => None,
+        HandShown::Summed => Some(hand.summed),
+        HandShown::Full => Some(hand.full),
+    });
+    let shown_hand = shown.is_some();
+    if let Some((paragraph, rows)) = shown {
         frame.render_widget(paragraph, Rect::new(inner.x, top, hand_width, rows));
         if let Some(rate) = &spec.rate {
             frame.render_widget(
@@ -494,13 +563,16 @@ pub fn draw(
         }
         top = top.saturating_add(rows);
     }
-    if plan.graph {
+    if plan.graph > 0 {
         frame.render_widget(
             Sparkline::default()
                 .data(spec.graph.iter().copied())
                 .style(theme.running()),
-            Rect::new(inner.x, top, inner.width, 1),
+            Rect::new(inner.x, top, inner.width, plan.graph),
         );
+        top = top.saturating_add(plan.graph);
+    }
+    if plan.apart && plan.lines > 0 && (shown_hand || plan.graph > 0) {
         top = top.saturating_add(1);
     }
     let mut places = Vec::new();
@@ -508,7 +580,7 @@ pub fn draw(
         frame,
         Rect::new(inner.x, top, inner.width, room),
         spec.lines.get(first..).unwrap_or_default(),
-        plan.lines,
+        (plan.lines, plan.gap),
         columns,
         theme,
         |area, at| places.push((area, first.saturating_add(at))),

@@ -52,7 +52,7 @@ pub struct LibrarySummary {
     pub reachable: bool,
 }
 
-/// The Sources card's songs by state (F1): `✓` downloaded, `⚑` held, `✗` failed, `○` queued.
+/// The Sources card's songs by state (F1): `✓` downloaded, `⚑` held, `✗` failed, `⧗` queued.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SourceCounts {
     /// Downloaded songs.
@@ -116,7 +116,7 @@ impl SourcesCard {
     }
 }
 
-/// The Library card's songs by genre state (F1): `✦` has, `✧` waiting, `⊘` asked and none found.
+/// The Library card's songs by genre state (F1): `✓` has, `⧗` waiting, `∅` asked and none found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LibraryGenres {
     /// Songs with their genre.

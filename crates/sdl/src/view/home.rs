@@ -7,10 +7,11 @@ use ratatui::widgets::Paragraph;
 
 use super::bar;
 use super::card::{self, CardSpec, Count, LineSpec};
-use ratatui::text::{Line, Span, Text};
+use ratatui::text::{Line, Span};
 use sdl_core::{DestinationKind, DestinationLine, Finished, Format, WantedSong};
 
 use crate::app::{App, Card, Hits, MainTarget};
+use crate::glyph;
 use crate::rate;
 use crate::theme::Theme;
 
@@ -74,13 +75,17 @@ fn sources_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         ],
         bar_total: sources.total(),
         counts: vec![
-            count("✓", counts.downloaded, "downloaded", theme.done()),
-            count("⚑", counts.held, "held", theme.attention()),
-            count("✗", counts.failed, "failed", theme.failed()),
-            count("○", counts.queued, "queued", theme.secondary()),
+            count(glyph::DONE, counts.downloaded, "downloaded", theme.done()),
+            count(glyph::HELD, counts.held, "held", theme.attention()),
+            count(glyph::FAILED, counts.failed, "failed", theme.failed()),
+            count(glyph::WAITING, counts.queued, "queued", theme.secondary()),
         ],
-        mark: (counts.held > 0)
-            .then(|| Line::styled(format!("⚑ {}", card::num(counts.held)), theme.attention())),
+        mark: (counts.held > 0).then(|| {
+            Line::styled(
+                format!("{} {}", glyph::HELD, card::num(counts.held)),
+                theme.attention(),
+            )
+        }),
         rate: rate_text(&app.state.sources.finished, counts.queued),
         graph: graph_of(&app.state.sources.finished, width),
         hand: sources_hand(app, theme),
@@ -126,9 +131,14 @@ fn library_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         ],
         bar_total: library.total(),
         counts: vec![
-            count("✦", genres.has, "has genre", theme.done()),
-            count("✧", genres.waiting, "waiting", theme.running()),
-            count("⊘", genres.none_found, "none found", theme.skipped()),
+            count(glyph::DONE, genres.has, "has genre", theme.done()),
+            count(glyph::WAITING, genres.waiting, "waiting", theme.running()),
+            count(
+                glyph::NONE_FOUND,
+                genres.none_found,
+                "none found",
+                theme.skipped(),
+            ),
         ],
         mark: library.in_hand.is_some().then(|| {
             Line::styled(
@@ -140,8 +150,9 @@ fn library_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         graph: graph_of(&app.state.library.finished, width),
         hand: library
             .in_hand
-            .as_ref()
-            .map(|song| Text::from(song_line(song, theme))),
+            .iter()
+            .map(|song| song_line(song, theme))
+            .collect(),
         lines: Vec::new(),
         keys: vec![("l", "library"), ("g", "ask again"), ("⏎", "library")],
     }
@@ -163,15 +174,15 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         .enumerate()
         .map(|(at, line)| {
             let (glyph, glyph_style) = match (line.destination.kind, line.plugged_in) {
-                (DestinationKind::Folder, _) => ("▸", theme.secondary()),
-                (DestinationKind::Player, true) => ("●", theme.done()),
-                (DestinationKind::Player, false) => ("○", theme.secondary()),
+                (DestinationKind::Folder, _) => (glyph::FOLDER, theme.secondary()),
+                (DestinationKind::Player, true) => (glyph::PLUGGED_IN, theme.done()),
+                (DestinationKind::Player, false) => (glyph::AWAY, theme.secondary()),
             };
             // A player that is away cannot be copied to: its line says when it was last synced.
             let reachable = line.plugged_in || line.destination.kind == DestinationKind::Folder;
             let mark = if reachable && line.to_copy() > 0 {
                 Some((
-                    format!("○ {}", card::num(line.to_copy())),
+                    format!("{} {}", glyph::WAITING, card::num(line.to_copy())),
                     theme.secondary(),
                 ))
             } else {
@@ -203,13 +214,13 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         bar_total: total,
         counts: vec![
             Count {
-                glyph: "✓",
+                glyph: glyph::DONE,
                 songs: present,
                 word: "there",
                 style: theme.done(),
             },
             Count {
-                glyph: "○",
+                glyph: glyph::WAITING,
                 songs: to_copy,
                 word: "to copy",
                 style: theme.secondary(),
@@ -218,7 +229,7 @@ fn destinations_spec(app: &App, width: u16, theme: Theme) -> CardSpec {
         rate: rate_text(&app.state.destinations.finished, to_copy),
         graph: graph_of(&app.state.destinations.finished, width),
         mark: destinations_mark(app, theme),
-        hand: hand.map(Text::from),
+        hand: hand.into_iter().collect(),
         lines,
         keys: vec![("s", "stop"), ("e", "eject"), ("⏎", "destinations")],
     }
@@ -246,28 +257,16 @@ fn song_line(song: &WantedSong, theme: Theme) -> Line<'static> {
     Line::styled(text, theme.body())
 }
 
-/// What the download stage has in hand, and the source being listed.
-fn sources_hand(app: &App, theme: Theme) -> Option<Text<'static>> {
+/// The sources being listed and the songs the download stage has in hand, one per line.
+fn sources_hand(app: &App, theme: Theme) -> Vec<Line<'static>> {
     let sources = &app.state.sources;
-    let mut lines: Vec<Line<'static>> = sources
+    sources
         .lines
         .iter()
         .filter(|line| line.being_listed)
         .map(|line| Line::styled(format!("Listing {}", line.name), theme.running()))
-        .collect();
-    let mut songs: Vec<Span<'static>> = Vec::new();
-    for song in &sources.in_hand {
-        if !songs.is_empty() {
-            songs.push(Span::raw("  "));
-        }
-        // One song stays on one line while it fits.
-        let text = song_line(song, theme).to_string().replace(' ', "\u{a0}");
-        songs.push(Span::styled(text, theme.body()));
-    }
-    if !songs.is_empty() {
-        lines.push(Line::from(songs));
-    }
-    (!lines.is_empty()).then(|| Text::from(lines))
+        .chain(sources.in_hand.iter().map(|song| song_line(song, theme)))
+        .collect()
 }
 
 /// The Destinations border's mark: the plugged-in player, and the songs waiting for a genre.
@@ -280,7 +279,7 @@ fn destinations_mark(app: &App, theme: Theme) -> Option<Line<'static>> {
         .find(|line| line.plugged_in && line.destination.kind == DestinationKind::Player)
     {
         spans.push(Span::styled(
-            format!("● {}", player.destination.name),
+            format!("{} {}", glyph::PLUGGED_IN, player.destination.name),
             theme.done(),
         ));
     }
@@ -289,7 +288,11 @@ fn destinations_mark(app: &App, theme: Theme) -> Option<Line<'static>> {
             spans.push(Span::raw(" "));
         }
         spans.push(Span::styled(
-            format!("✧ {}", card::num(card.waiting_for_genre)),
+            format!(
+                "{} {} genres",
+                glyph::WAITING,
+                card::num(card.waiting_for_genre)
+            ),
             theme.running(),
         ));
     }
@@ -340,17 +343,20 @@ fn source_lines(app: &App, theme: Theme) -> Vec<LineSpec> {
         .iter()
         .map(|line| {
             let counts = line.counts;
-            let glyph = crate::glyph::source(line.kind);
+            let kind = glyph::source(line.kind);
             let mark = if counts.held > 0 {
-                Some((format!("⚑ {}", card::num(counts.held)), theme.attention()))
+                Some((
+                    format!("{} {}", glyph::HELD, card::num(counts.held)),
+                    theme.attention(),
+                ))
             } else if counts.total() > 0 && counts.downloaded == counts.total() {
-                Some(("✓".to_owned(), theme.done()))
+                Some((glyph::DONE.to_owned(), theme.done()))
             } else {
                 None
             };
             LineSpec {
                 selected: app.source.as_ref() == Some(&line.id),
-                glyph,
+                glyph: kind,
                 glyph_style: theme.secondary(),
                 name: line.name.clone(),
                 total: card::num(counts.total()),

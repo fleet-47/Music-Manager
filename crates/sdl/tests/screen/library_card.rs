@@ -29,10 +29,10 @@ fn the_library_card_is_named_after_the_chosen_library_and_shows_its_songs_and_ge
     let lines = draw(&mut app_with(120, 17, state))?;
     assert!(shows(&lines, "Library · Me ▾"), "{lines:#?}");
     // Not the chosen card: glyphs and numbers, no words.
-    let states = row_of(&lines, "✦ 1,958").and_then(|at| lines.get(at));
+    let states = row_of(&lines, "✓ 1,958").and_then(|at| lines.get(at));
     let states = states.ok_or("no genre states")?;
     assert!(
-        states.contains("✧ 49") && states.contains("⊘ 46"),
+        states.contains("⧗ 49") && states.contains("∅ 46"),
         "{states}"
     );
     assert!(!states.contains("1,958 has"), "{states}");

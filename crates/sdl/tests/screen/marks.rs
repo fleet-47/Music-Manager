@@ -81,7 +81,7 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
     let at = *genres.first().ok_or("no genres mark")?;
     assert!(is_spinner(&part(at - 1, at)), "{}", lines[0]);
     assert!(part(75, 120).contains("● SNOWSKY"), "{}", lines[0]);
-    assert!(part(75, 120).contains("✧ 49"), "{}", lines[0]);
+    assert!(part(75, 120).contains("⧗ 49 genres"), "{}", lines[0]);
     // In hand: the songs downloading.
     assert!(shows(&lines, "♪ Judy Is a Punk · Ramones"), "{lines:#?}");
     assert!(shows(&lines, "♪ Tadow · Masego"), "{lines:#?}");
@@ -111,7 +111,7 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
         lines[0]
     );
     assert!(
-        !lines[0].contains('●') && !lines[0].contains('✧'),
+        !lines[0].contains('●') && !lines[0].contains('⧗'),
         "{}",
         lines[0]
     );

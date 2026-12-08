@@ -3,6 +3,7 @@
 
 pub mod bar;
 mod card;
+mod digits;
 mod footer;
 mod home;
 pub mod popups;

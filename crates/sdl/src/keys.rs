@@ -2,8 +2,10 @@
 //! lists them all, from this one place.
 
 use crossterm::event::KeyCode;
+use sdl_core::SourceKind;
 
 use crate::app::{App, Card, Popup};
+use crate::glyph;
 
 /// One key shown in the footer: how it is written, what it does, and the key a click on it
 /// presses.
@@ -172,20 +174,25 @@ pub const HELP: &[Section] = &[
         title: "Glyphs",
         glyphs: true,
         entries: &[
-            ("♥", "Liked Songs"),
-            ("≣", "a Spotify playlist"),
-            ("▶", "a saved link playlist"),
-            ("⎘", "single links"),
-            ("⇤", "a player imported from"),
-            ("✓", "downloaded, or there"),
-            ("⚑", "held"),
-            ("✗", "failed"),
-            ("○", "queued, to copy, or a player that is away"),
-            ("✦", "has its genre"),
-            ("✧", "waiting for a genre"),
-            ("⊘", "no genre found"),
-            ("●", "a player that is plugged in"),
-            ("▸", "a folder"),
+            (glyph::source(SourceKind::Liked), "Liked Songs"),
+            (
+                glyph::source(SourceKind::SpotifyPlaylist),
+                "a Spotify playlist",
+            ),
+            (
+                glyph::source(SourceKind::LinkPlaylist),
+                "a saved link playlist",
+            ),
+            (glyph::source(SourceKind::SingleLinks), "single links"),
+            (glyph::source(SourceKind::Player), "a player imported from"),
+            (glyph::DONE, "done: downloaded, has its genre, or there"),
+            (glyph::HELD, "held"),
+            (glyph::FAILED, "failed"),
+            (glyph::WAITING, "waiting: queued, for a genre, or to copy"),
+            (glyph::NONE_FOUND, "no genre found"),
+            (glyph::PLUGGED_IN, "a player that is plugged in"),
+            (glyph::AWAY, "a player that is away"),
+            (glyph::FOLDER, "a folder"),
             ("▰▱", "storage, used and free"),
             ("♪", "a song in hand"),
             ("◷", "time left"),

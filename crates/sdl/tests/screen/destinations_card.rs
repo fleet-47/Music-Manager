@@ -71,7 +71,7 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
     // The plugged-in player is the chosen destination: its songs, songs there, songs to copy.
     assert!(shows(&lines, "2,053 songs"), "{lines:#?}");
     assert!(shows(&lines, "✓ 1,792"), "{lines:#?}");
-    assert!(shows(&lines, "○ 261"), "{lines:#?}");
+    assert!(shows(&lines, "⧗ 261"), "{lines:#?}");
     // A player has a storage meter and its free space.
     assert!(shows(&lines, "22.8 GB free"), "{lines:#?}");
     assert!(shows(&lines, "▰") && shows(&lines, "▱"), "{lines:#?}");
@@ -86,7 +86,7 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
         plugged.contains("● SNOWSKY MP3") && plugged.contains("1,792"),
         "{plugged}"
     );
-    assert!(plugged.contains("○ 261"), "songs to copy: {plugged}");
+    assert!(plugged.contains("⧗ 261"), "songs to copy: {plugged}");
     let unplugged = destinations("Walkman")?;
     assert!(
         unplugged.contains("○ Walkman As is") && unplugged.contains("1,640"),
