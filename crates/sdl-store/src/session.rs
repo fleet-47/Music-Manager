@@ -271,7 +271,53 @@ impl Store {
     /// # Errors
     /// SQLite refused.
     pub fn set_session(&self, piece: Session) -> Result<(), StoreError> {
-        let (key, value) = match piece {
+        let (key, value) = encode(piece)?;
+        self.with(|conn| set(conn, key, value))
+    }
+
+    /// Changes the Sources form while it is open, in one step: a form that is closed stays
+    /// closed.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn update_sources_form(
+        &self,
+        change: impl FnOnce(&mut SourcesForm),
+    ) -> Result<(), StoreError> {
+        self.with(|conn| {
+            let Some(mut form) = sources_form(conn)? else {
+                return Ok(());
+            };
+            change(&mut form);
+            let (key, value) = encode(Session::SourcesForm(Some(form)))?;
+            set(conn, key, value)
+        })
+    }
+
+    /// Changes the Destinations form while it is open, in one step: a form that is closed stays
+    /// closed.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn update_destinations_form(
+        &self,
+        change: impl FnOnce(&mut DestinationsForm),
+    ) -> Result<(), StoreError> {
+        self.with(|conn| {
+            let Some(mut form) = destinations_form(conn)? else {
+                return Ok(());
+            };
+            change(&mut form);
+            let (key, value) = encode(Session::DestinationsForm(Some(form)))?;
+            set(conn, key, value)
+        })
+    }
+}
+
+/// The key a piece of session state is kept under, and its value; none clears it.
+fn encode(piece: Session) -> Result<(&'static str, Option<String>), StoreError> {
+    Ok({
+        match piece {
             Session::DownloadsPaused(paused) => ("paused", flag(paused)),
             Session::SyncOutRunning(running) => ("sync_out", flag(running)),
             Session::Ejecting(running) => ("ejecting", flag(running)),
@@ -361,28 +407,33 @@ impl Store {
                     })
                     .transpose()?,
             ),
-        };
-        self.with(|conn| set(conn, key, value))
-    }
+        }
+    })
 }
 
-/// Reads every piece of this run's state.
-pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
-    let sources_form = get_toml::<SourcesFormRow>(conn, "sources_form")?.map(|row| SourcesForm {
-        sign_in: sign_in_of_text(&row.sign_in),
-        lists: row
-            .lists
-            .into_iter()
-            .map(|list| ListChoice {
-                name: list.name,
-                id: list.id,
-                count: list.count,
-            })
-            .collect::<Vec<_>>()
-            .into(),
-        folders: Arc::from(row.folders),
-    });
-    let destinations_form =
+/// The Sources form while it is open.
+fn sources_form(conn: &Connection) -> Result<Option<SourcesForm>, StoreError> {
+    Ok(
+        get_toml::<SourcesFormRow>(conn, "sources_form")?.map(|row| SourcesForm {
+            sign_in: sign_in_of_text(&row.sign_in),
+            lists: row
+                .lists
+                .into_iter()
+                .map(|list| ListChoice {
+                    name: list.name,
+                    id: list.id,
+                    count: list.count,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            folders: Arc::from(row.folders),
+        }),
+    )
+}
+
+/// The Destinations form while it is open.
+fn destinations_form(conn: &Connection) -> Result<Option<DestinationsForm>, StoreError> {
+    Ok(
         get_toml::<DestinationsFormRow>(conn, "destinations_form")?.map(|row| DestinationsForm {
             playlists: Arc::from(row.playlists),
             folders: Arc::from(row.folders),
@@ -401,7 +452,14 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
                     })
                 })
             },
-        });
+        }),
+    )
+}
+
+/// Reads every piece of this run's state.
+pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
+    let sources_form = sources_form(conn)?;
+    let destinations_form = destinations_form(conn)?;
     let tools =
         get_toml::<ToolsRow>(conn, "tools")?.map_or_else(ToolsStatus::default, |row| ToolsStatus {
             missing: row

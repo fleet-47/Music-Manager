@@ -1,23 +1,20 @@
 //! The queues the stages run over: songs in the store (F11).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 
-use sdl_core::{
-    Claimed, Config, DownloadOutcome, ErrorInfo, GenreOutcome, LibraryId, SongId, Stage,
-};
-use sdl_store::{SongSelection, Store};
+use sdl_core::{Claimed, Config, DownloadOutcome, ErrorInfo, GenreOutcome, Stage};
+use sdl_store::Store;
 use tokio::sync::Notify;
 
 use crate::stage::Queue;
 use crate::{failure, now_secs, sources_sync};
 
 /// The download stage's queue: the store's wanted songs, oldest first (F11).
-pub struct DownloadQueue {
+pub(crate) struct DownloadQueue {
     store: Store,
     changed: Arc<Notify>,
     config: Arc<Config>,
@@ -28,7 +25,7 @@ pub struct DownloadQueue {
 impl DownloadQueue {
     /// The queue over `store`; `changed` is told after every change the stage makes to the store.
     #[must_use]
-    pub fn new(store: Store, changed: Arc<Notify>, config: Arc<Config>) -> Self {
+    pub(crate) fn new(store: Store, changed: Arc<Notify>, config: Arc<Config>) -> Self {
         Self {
             store,
             changed,
@@ -100,15 +97,15 @@ impl Queue for DownloadQueue {
 
 /// A song the genre stage has in hand and the file it is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GenreItem {
+pub(crate) struct GenreItem {
     /// The claimed song.
-    pub claimed: Claimed,
+    pub(crate) claimed: Claimed,
     /// Its file in the library.
-    pub file: PathBuf,
+    pub(crate) file: PathBuf,
 }
 
 /// The genre stage's queue: the store's downloaded songs waiting for a genre (F11).
-pub struct GenreQueue {
+pub(crate) struct GenreQueue {
     store: Store,
     changed: Arc<Notify>,
 }
@@ -116,7 +113,7 @@ pub struct GenreQueue {
 impl GenreQueue {
     /// The queue over `store`; `changed` is told after every change the stage makes to the store.
     #[must_use]
-    pub const fn new(store: Store, changed: Arc<Notify>) -> Self {
+    pub(crate) const fn new(store: Store, changed: Arc<Notify>) -> Self {
         Self { store, changed }
     }
 }
@@ -126,35 +123,16 @@ impl Queue for GenreQueue {
     type Outcome = GenreOutcome;
 
     fn claim(&self, how_many: usize) -> Result<Vec<GenreItem>, ErrorInfo> {
-        let claimed = self
+        let items: Vec<GenreItem> = self
             .store
-            .claim(Stage::Genre, how_many)
-            .map_err(|error| failure::store(&error))?;
-        let mut files: HashMap<SongId, PathBuf> = HashMap::new();
-        let mut libraries: Vec<LibraryId> = Vec::new();
-        for song in &claimed {
-            if !libraries.contains(&song.library) {
-                libraries.push(song.library.clone());
-            }
-        }
-        for library in &libraries {
-            let selected = self
-                .store
-                .select(library, &SongSelection::Whole)
-                .map_err(|error| failure::store(&error))?;
-            files.extend(selected.into_iter().map(|song| (song.id, song.file)));
-        }
-        let mut items = Vec::new();
-        for song in claimed {
-            match files.remove(&song.id) {
-                Some(file) => items.push(GenreItem {
-                    claimed: song,
-                    file,
-                }),
-                // The song's file is not known any more: it is not this stage's to enrich.
-                None => drop(self.store.release(&song.id)),
-            }
-        }
+            .claim_genres(how_many)
+            .map_err(|error| failure::store(&error))?
+            .into_iter()
+            .map(|claim| GenreItem {
+                claimed: claim.claimed,
+                file: claim.file,
+            })
+            .collect();
         if !items.is_empty() {
             self.changed.notify_one();
         }
@@ -179,7 +157,7 @@ impl Queue for GenreQueue {
 pub type Enrich = Arc<dyn Fn(Claimed, PathBuf) -> BoxFuture<'static, GenreOutcome> + Send + Sync>;
 
 /// The genre stage's job: *enrich* one song; after *try later* it waits `wait` (F6).
-pub fn genre_job(
+pub(crate) fn genre_job(
     enrich: Enrich,
     wait: Duration,
 ) -> impl Fn(GenreItem) -> BoxFuture<'static, Result<GenreOutcome, ErrorInfo>> + Send + Sync + 'static

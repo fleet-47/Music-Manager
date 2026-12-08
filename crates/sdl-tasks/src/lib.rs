@@ -1,21 +1,25 @@
 //! The pipeline (F11): the runner the screen talks to, the one stage loop, sources sync, intake,
 //! sync out and the tools check.
 
-mod destinations;
 mod failure;
-mod forms;
-pub mod intake;
+mod intake;
 pub mod outside;
-pub mod queues;
+mod queues;
 mod runner;
+mod scan;
 mod sources_sync;
-pub mod stage;
-pub mod sync_out;
-pub mod tools;
+mod stage;
+mod sync_out;
+mod tools;
+
+#[cfg(test)]
+mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use runner::{DownloadJob, Jobs, Parts, Runner, Tuning};
+pub use queues::Enrich;
+pub use runner::{DownloadJob, Jobs, LiveError, Parts, Runner, Tuning};
+pub use scan::{ReadTags, read_tags};
 
 /// Seconds since the Unix epoch; 0 if the clock is before it.
 #[must_use]

@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::intake::{Fetching, Got, Intake};
 use futures::future::BoxFuture;
 use sdl_core::{
     Candidate, Claimed, Config, DownloadOutcome, Format, Library, LibraryId, MatchOutcome, Place,
     Route, ScratchFolder, SongId, SongSource, WantedSong,
 };
-use sdl_tasks::intake::{Fetching, Got, Intake};
 use sdl_youtube::{Audio, YoutubeError};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

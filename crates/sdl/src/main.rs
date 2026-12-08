@@ -4,7 +4,6 @@
 use color_eyre::Section as _;
 use color_eyre::eyre::Result;
 use sdl_core::{Command, Config, ConfigError};
-use sdl_store::Store;
 use sdl_tasks::{Parts, Runner};
 
 #[tokio::main]
@@ -23,16 +22,8 @@ async fn main() -> Result<()> {
         let advice = config_advice(&error);
         color_eyre::Report::from(error).suggestion(advice)
     })?;
-    let folder = Config::path()?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_default();
-    let store = Store::open(&folder.join("sdl.db"))?;
-    let outside = std::sync::Arc::new(sdl_tasks::outside::Live::new(&config.client_id));
     let animations = config.animations;
-    let mut parts = Parts::new(config, store, outside);
-    parts.config_dir = Some(folder);
-    parts.players = sdl_devices::players().await?;
+    let parts = Parts::live(config).await?;
     let (screen, pipeline) = sdl_core::connect();
     let commands = screen.commands.clone();
     let runner = Runner::start(parts, pipeline).await?;

@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
+pub use claims::GenreClaim;
 pub use destinations::{DiskSpace, Holds};
 pub use error::StoreError;
 pub use listing::Listing;

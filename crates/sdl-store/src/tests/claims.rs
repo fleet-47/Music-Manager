@@ -365,6 +365,28 @@ fn land_all(store: &Store, keys: &[&str]) -> Result<(), Box<dyn std::error::Erro
 }
 
 #[test]
+fn a_genre_claim_gives_each_downloaded_song_with_its_file() -> TestResult {
+    let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+    land_all(&store, &["a", "b"])?;
+
+    let claimed = store.claim_genres(5)?;
+    let found: Vec<(&str, &Path)> = claimed
+        .iter()
+        .map(|claim| (claim.claimed.song.title.as_str(), claim.file.as_path()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("Song a", Path::new("/music/Artist/Album/Song a.opus")),
+            ("Song b", Path::new("/music/Artist/Album/Song b.opus")),
+        ]
+    );
+    assert!(nothing(&store.claim(Stage::Genre, 5)?), "both are in hand");
+    Ok(())
+}
+
+#[test]
 fn the_genre_stage_gets_waiting_songs_oldest_first_and_settling_sets_the_genre_state() -> TestResult
 {
     let store = Store::open_in_memory()?;

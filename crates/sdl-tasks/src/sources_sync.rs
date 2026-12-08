@@ -20,10 +20,22 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
         Ok(library) => library,
         Err(info) => return ctx.notice(&info),
     };
-    let known = {
+    // The library's sources, and the Spotify lists the Sources form offered, to name the ticked
+    // ones; the store holds both.
+    let (known, offered) = {
         let (store, library) = (ctx.store.clone(), library.clone());
-        match tokio::task::spawn_blocking(move || store.sources(&library)).await {
-            Ok(Ok(known)) => known,
+        let read = tokio::task::spawn_blocking(move || {
+            let known = store.sources(&library)?;
+            let offered = store
+                .state(&library, now_secs())?
+                .sources_form
+                .map(|form| form.lists.to_vec())
+                .unwrap_or_default();
+            Ok::<_, sdl_store::StoreError>((known, offered))
+        })
+        .await;
+        match read {
+            Ok(Ok(read)) => read,
             Ok(Err(error)) => return ctx.notice(&failure::store(&error)),
             Err(_) => return,
         }
@@ -43,7 +55,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
                         address: None,
                     })
                 })
-                .or_else(|| ctx.offered_playlist(id))
+                .or_else(|| offered_playlist(&offered, id))
         })
         .filter(|source| !source.kind.is_collected())
         .collect();
@@ -83,7 +95,20 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
     if unreadable > 0 {
         ctx.notice(&unreadable_notice(unreadable));
     }
-    crate::forms::report_keychain(ctx);
+    crate::runner::report_keychain(ctx);
+}
+
+/// The Spotify playlist the form offered under this ID, as a source.
+fn offered_playlist(offered: &[ListChoice], id: &SourceId) -> Option<Source> {
+    offered
+        .iter()
+        .find(|list| list.id == id.0)
+        .map(|list| Source {
+            id: id.clone(),
+            kind: SourceKind::SpotifyPlaylist,
+            name: list.name.clone(),
+            address: None,
+        })
 }
 
 /// Import from a player (F4, F10): the player is a collected source whose pages name the files

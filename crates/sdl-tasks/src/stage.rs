@@ -12,7 +12,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 /// Where a stage's items come from and where their outcomes go.
-pub trait Queue: Send + Sync + 'static {
+pub(crate) trait Queue: Send + Sync + 'static {
     /// One item of work.
     type Item: Clone + Send + 'static;
     /// What a job answers for one item.
@@ -44,7 +44,7 @@ enum Mode {
 
 /// A running stage. Dropping it aborts the stage.
 #[derive(Debug)]
-pub struct Stage {
+pub(crate) struct Stage {
     steer: watch::Sender<Mode>,
     more: Arc<Notify>,
     in_hand: Arc<AtomicUsize>,
@@ -52,7 +52,7 @@ pub struct Stage {
 }
 
 /// Runs `job` on the items of `queue`, `how_many` at a time.
-pub fn run<Q, J, Fut>(queue: Arc<Q>, job: J, how_many: usize) -> Stage
+pub(crate) fn run<Q, J, Fut>(queue: Arc<Q>, job: J, how_many: usize) -> Stage
 where
     Q: Queue,
     J: Fn(Q::Item) -> Fut + Send + Sync + 'static,
@@ -158,18 +158,18 @@ where
 impl Stage {
     /// The signal that tells the stage there is more in its queue, for others to hold.
     #[must_use]
-    pub fn waker(&self) -> Arc<Notify> {
+    pub(crate) fn waker(&self) -> Arc<Notify> {
         Arc::clone(&self.more)
     }
 
     /// How many jobs the stage has in hand now.
     #[must_use]
-    pub fn in_hand(&self) -> usize {
+    pub(crate) fn in_hand(&self) -> usize {
         self.in_hand.load(Ordering::SeqCst)
     }
 
     /// Tells the stage there is more in its queue.
-    pub fn more(&self) {
+    pub(crate) fn more(&self) {
         self.more.notify_one();
     }
 
@@ -178,7 +178,7 @@ impl Stage {
     ///
     /// # Errors
     /// The error that stopped the stage.
-    pub async fn ended(&mut self) -> Result<(), ErrorInfo> {
+    pub(crate) async fn ended(&mut self) -> Result<(), ErrorInfo> {
         (&mut self.task).await.unwrap_or(Ok(()))
     }
 
@@ -186,7 +186,8 @@ impl Stage {
     ///
     /// # Errors
     /// The error that stopped the stage.
-    pub async fn finished(self) -> Result<(), ErrorInfo> {
+    #[cfg(test)]
+    pub(crate) async fn finished(self) -> Result<(), ErrorInfo> {
         self.task.await.unwrap_or(Ok(()))
     }
 
@@ -194,7 +195,7 @@ impl Stage {
     ///
     /// # Errors
     /// The error a job or the queue ended the stage with.
-    pub async fn drain(self) -> Result<(), ErrorInfo> {
+    pub(crate) async fn drain(self) -> Result<(), ErrorInfo> {
         self.steer.send_replace(Mode::Drain);
         self.task.await.unwrap_or(Ok(()))
     }
@@ -204,7 +205,7 @@ impl Stage {
     ///
     /// # Errors
     /// The error the stage had already ended with, if it had one.
-    pub async fn abort(self) -> Result<(), ErrorInfo> {
+    pub(crate) async fn abort(self) -> Result<(), ErrorInfo> {
         self.steer.send_replace(Mode::Abort);
         self.task.await.unwrap_or(Ok(()))
     }

@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::stage::{Queue, run};
 use sdl_core::ErrorInfo;
-use sdl_tasks::stage::{Queue, run};
 use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

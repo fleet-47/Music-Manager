@@ -4,14 +4,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::queues::{Enrich, GenreQueue, genre_job};
+use crate::stage::run;
 use futures::future::BoxFuture;
 use sdl_core::{
     Claimed, DownloadOutcome, Entry, Format, GenreOutcome, LibraryId, Page, Route, SongSource,
     Source, SourceId, SourceKind, Stage, WantedSong,
 };
 use sdl_store::{Session, Store};
-use sdl_tasks::queues::{Enrich, GenreQueue, genre_job};
-use sdl_tasks::stage::run;
 use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

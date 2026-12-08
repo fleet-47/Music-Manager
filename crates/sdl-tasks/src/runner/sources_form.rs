@@ -3,13 +3,66 @@
 
 use std::sync::Arc;
 
-use sdl_core::{DestinationsForm, Device, ListChoice, SignInState, SourceKind, SourcesForm};
+use sdl_core::{Command, Device, ErrorInfo, ListChoice, SignInState, SourceKind, SourcesForm};
+use tokio::task::{AbortHandle, JoinSet};
 
+use super::ctx::{Ctx, chosen};
 use crate::outside::Resumed;
-use crate::runner::{Ctx, chosen};
+
+/// The tasks of the open Sources form, so closing it can end them.
+#[derive(Default)]
+pub(crate) struct Sources {
+    sign_in: Option<AbortHandle>,
+    player: Option<AbortHandle>,
+}
+
+impl Sources {
+    /// The Sources form's commands: open, continue to the browser, choose a player, cancel or
+    /// close.
+    pub(crate) fn command(&mut self, ctx: &Ctx, tasks: &mut JoinSet<()>, command: Command) {
+        let ctx = ctx.clone();
+        match command {
+            Command::OpenSources => {
+                self.cancel();
+                self.sign_in = Some(tasks.spawn(async move {
+                    open_sources(&ctx).await;
+                }));
+            }
+            Command::ContinueSignIn => {
+                self.cancel();
+                self.sign_in = Some(tasks.spawn(async move {
+                    continue_sign_in(&ctx).await;
+                }));
+            }
+            Command::ChooseImportPlayer(player) => {
+                if let Some(task) = self.player.take() {
+                    task.abort();
+                }
+                self.player = Some(tasks.spawn(async move {
+                    choose_player(&ctx, player).await;
+                }));
+            }
+            _ => {
+                self.cancel();
+                if let Some(task) = self.player.take() {
+                    task.abort();
+                }
+                ctx.outside.drop_sign_in();
+                ctx.set_sources_form(None);
+            }
+        }
+    }
+
+    /// Ends the sign-in conversation that runs, if any.
+    fn cancel(&mut self) {
+        if let Some(task) = self.sign_in.take() {
+            task.abort();
+        }
+    }
+}
 
 /// Opens the form: the stored sign-in is tried, and once signed in the lists are fetched.
-pub(crate) async fn open_sources(ctx: &Ctx) {
+async fn open_sources(ctx: &Ctx) {
     ctx.set_sources_form(Some(SourcesForm {
         sign_in: SignInState::Checking,
         lists: Arc::from([]),
@@ -31,7 +84,7 @@ pub(crate) async fn open_sources(ctx: &Ctx) {
 /// A Keychain failure is reported here and nowhere else (F4): one notice, and nothing stops.
 pub(crate) fn report_keychain(ctx: &Ctx) {
     if let Some(reason) = ctx.outside.keychain_problem() {
-        ctx.notice(&sdl_core::ErrorInfo {
+        ctx.notice(&ErrorInfo {
             message: format!("The Keychain could not keep your sign-in: {reason}"),
             advice: "Everything still works; you may be asked to sign in again next time."
                 .to_owned(),
@@ -40,7 +93,7 @@ pub(crate) fn report_keychain(ctx: &Ctx) {
 }
 
 /// Continues to the browser sign-in: the browser opens and the answer is waited for.
-pub(crate) async fn continue_sign_in(ctx: &Ctx) {
+async fn continue_sign_in(ctx: &Ctx) {
     ctx.update_sources_form(|form| form.sign_in = SignInState::WaitingForBrowser);
     let signed = match ctx.outside.begin_sign_in().await {
         Ok(()) => ctx.outside.finish_sign_in().await,
@@ -68,7 +121,6 @@ async fn signed_in(ctx: &Ctx) {
             return;
         }
     };
-    ctx.remember_lists(lists.clone());
     match saved_link_playlists(ctx).await {
         Ok(saved) => lists.extend(saved),
         Err(info) => ctx.notice(&info),
@@ -77,7 +129,7 @@ async fn signed_in(ctx: &Ctx) {
 }
 
 /// Each saved link playlist of the chosen library, with its song count.
-async fn saved_link_playlists(ctx: &Ctx) -> Result<Vec<ListChoice>, sdl_core::ErrorInfo> {
+async fn saved_link_playlists(ctx: &Ctx) -> Result<Vec<ListChoice>, ErrorInfo> {
     let library = chosen(ctx).await?;
     ctx.blocking(move |store| {
         let mut lists = Vec::new();
@@ -97,7 +149,7 @@ async fn saved_link_playlists(ctx: &Ctx) -> Result<Vec<ListChoice>, sdl_core::Er
 }
 
 /// The player chosen under Import from: its top-level folders go in the form.
-pub(crate) async fn choose_player(ctx: &Ctx, player: Option<Device>) {
+async fn choose_player(ctx: &Ctx, player: Option<Device>) {
     let folders = match player {
         Some(player) => match ctx.outside.folders(&player).await {
             Ok(folders) => folders,
@@ -109,38 +161,4 @@ pub(crate) async fn choose_player(ctx: &Ctx, player: Option<Device>) {
         None => Vec::new(),
     };
     ctx.update_sources_form(|form| form.folders = folders.into());
-}
-
-/// Opens the Destinations form: the chosen library's playlists, by file stem.
-pub(crate) async fn open_destinations(ctx: &Ctx) {
-    let playlists = match playlists_of_chosen(ctx).await {
-        Ok(playlists) => playlists,
-        Err(info) => {
-            ctx.notice(&info);
-            Vec::new()
-        }
-    };
-    ctx.set_destinations_form(Some(DestinationsForm {
-        playlists: playlists.into(),
-        folders: Arc::from([]),
-        plan: None,
-    }));
-}
-
-/// The playlist files of the chosen library's sources, without `.m3u8`.
-async fn playlists_of_chosen(ctx: &Ctx) -> Result<Vec<String>, sdl_core::ErrorInfo> {
-    let library = chosen(ctx).await?;
-    ctx.blocking(move |store| {
-        Ok(store
-            .sources(&library)?
-            .into_iter()
-            .filter_map(|info| info.file_name)
-            .map(|file| {
-                std::path::Path::new(&file)
-                    .file_stem()
-                    .map_or(file.clone(), |stem| stem.to_string_lossy().into_owned())
-            })
-            .collect())
-    })
-    .await
 }

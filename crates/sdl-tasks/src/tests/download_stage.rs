@@ -4,13 +4,13 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::queues::DownloadQueue;
+use crate::stage::run;
 use sdl_core::{
     Config, DownloadOutcome, Entry, ErrorInfo, Format, LibraryId, Page, Route, SongSource, Source,
     SourceId, SourceKind, WantedSong,
 };
 use sdl_store::{Session, Store};
-use sdl_tasks::queues::DownloadQueue;
-use sdl_tasks::stage::run;
 use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::sync_out::{SyncOutArgs, run_sync};
 use sdl_core::{
     Destination, DestinationChoice, Device, DownloadOutcome, Entry, Format, Library, LibraryId,
     Page, Place, Route, SongSource, Source, SourceId, SourceKind, Stage, WantedSong,
 };
 use sdl_devices::{SendSong, Target, plan};
 use sdl_store::{DiskSpace, Holds, Session, SongSelection, Store};
-use sdl_tasks::sync_out::{SyncOutArgs, run_sync};
 use tokio::sync::{Notify, watch};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

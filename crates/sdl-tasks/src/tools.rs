@@ -18,7 +18,7 @@ const ALL: [Tool; 3] = [Tool::YtDlp, Tool::Ffmpeg, Tool::Deno];
 
 /// The tools that are not on `PATH`.
 #[must_use]
-pub fn missing() -> Vec<Tool> {
+pub(crate) fn missing() -> Vec<Tool> {
     ALL.into_iter()
         .filter(|tool| !process::on_path(names(*tool).0))
         .collect()
@@ -28,7 +28,7 @@ pub fn missing() -> Vec<Tool> {
 ///
 /// # Errors
 /// What went wrong, in plain words: mise is missing, could not be run, or said why it failed.
-pub async fn install(tools: &[Tool]) -> Result<(), String> {
+pub(crate) async fn install(tools: &[Tool]) -> Result<(), String> {
     let mut args = vec![OsString::from("install")];
     args.extend(tools.iter().map(|tool| OsString::from(names(*tool).1)));
     process::run("mise", &args)

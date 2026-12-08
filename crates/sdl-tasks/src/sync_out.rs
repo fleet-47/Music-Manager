@@ -14,32 +14,32 @@ use crate::stage::{Queue, run};
 use crate::{failure, now_secs};
 
 /// What one sync out is run with.
-pub struct SyncOutArgs {
+pub(crate) struct SyncOutArgs {
     /// The store.
-    pub store: Store,
+    pub(crate) store: Store,
     /// Told after every change made to the store.
-    pub changed: Arc<Notify>,
+    pub(crate) changed: Arc<Notify>,
     /// The planned sync.
-    pub sync: DestinationSync,
+    pub(crate) sync: DestinationSync,
     /// Where it goes.
-    pub destination: Destination,
+    pub(crate) destination: Destination,
     /// The library it sends from.
-    pub library: LibraryId,
+    pub(crate) library: LibraryId,
     /// What is sent and how.
-    pub choice: DestinationChoice,
+    pub(crate) choice: DestinationChoice,
     /// The destination's free space and size.
-    pub space: Option<DiskSpace>,
+    pub(crate) space: Option<DiskSpace>,
     /// The player it goes to, when it goes to one.
-    pub player: Option<Device>,
+    pub(crate) player: Option<Device>,
     /// How many files are written at once.
-    pub parallelism: usize,
+    pub(crate) parallelism: usize,
 }
 
 /// How a sync out ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SyncEnd {
+pub(crate) struct SyncEnd {
     /// Whether every file was written or already there.
-    pub completed: bool,
+    pub(crate) completed: bool,
 }
 
 /// How one file was settled.
@@ -129,7 +129,7 @@ impl Queue for SyncQueue {
 /// Runs the sync out until every file is settled, `stop` says to stop (the file in hand is
 /// finished) or a destination that is full ends it. Then the sync finishes itself, the store is
 /// told what the destination holds, and a completed sync to a player offers it for eject.
-pub async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd {
+pub(crate) async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> SyncEnd {
     let sync = Arc::new(args.sync);
     let files = sync.files().to_vec();
     let nothing_to_write = files.is_empty();

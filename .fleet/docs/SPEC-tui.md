@@ -62,7 +62,7 @@ report it; do not substitute another crate or hand-write the capability.
   when not.
 - **The bar** is a small widget of our own: parts (a count and a colour) and a total; every
   non-zero part gets at least one cell; the rest share by size.
-- **The large total** is drawn with a digit widget of our own (three rows of box-drawing lines) when the card's inner height is 16 rows or more,
+- **The large total** is drawn with a digit widget of our own (the shapes of a rounded bold typeface, built from sextant and smooth-wedge block characters so curves and diagonals have smooth edges; ruled 2026-12-08, Rex draws these characters) when the card's inner height is 16 rows or more,
   else bold text.
 - **Rate and time left** come from the state: the store notes the time of every settle, and the
   state carries, per card, the songs its stage finished in each of the last 30 minutes. Songs

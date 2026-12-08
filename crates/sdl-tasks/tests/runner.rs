@@ -192,7 +192,8 @@ impl Stand {
         self
     }
 
-    /// The start-up reconcile waits at its first tag read until the hold is opened.
+    /// The start-up reconcile waits at its first tag read until the hold is opened. The hold is
+    /// handed to the scan's tag seam when the runner is started.
     fn holding_reconcile(mut self, hold: &Arc<TagHold>) -> Self {
         self.tag_hold = Some(Arc::clone(hold));
         self
@@ -326,13 +327,6 @@ impl Outside for Stand {
                 .push(player.name.clone());
             Ok(())
         })
-    }
-
-    fn read_file_tags(&self, path: &Path) -> Option<sdl_store::FileTags> {
-        if let Some(hold) = &self.tag_hold {
-            hold.wait();
-        }
-        sdl_tasks::outside::file_tags(path)
     }
 
     fn missing_tools(&self) -> Vec<Tool> {
@@ -472,7 +466,15 @@ async fn start_world(
     players: Option<watch::Receiver<Arc<[Device]>>>,
 ) -> Result<(Runner, ScreenHandle, Store), Box<dyn std::error::Error>> {
     let (screen, pipeline): (ScreenHandle, PipelineHandle) = connect();
+    let hold = stand.tag_hold.clone();
     let mut parts = Parts::new(config(root), store.clone(), Arc::new(stand));
+    // The scan's tag reads wait at the hold, when there is one, then read the file.
+    parts.read_tags = Arc::new(move |path| {
+        if let Some(hold) = &hold {
+            hold.wait();
+        }
+        sdl_tasks::read_tags(path)
+    });
     parts.jobs = jobs;
     parts.tuning = tuning;
     if let Some(players) = players {

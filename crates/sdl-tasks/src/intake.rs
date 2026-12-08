@@ -17,7 +17,7 @@ use sdl_youtube::{Audio, Matcher, YoutubeError};
 use crate::failure;
 
 /// An audio file got from outside, and what keeps it alive until it has landed.
-pub struct Got {
+pub(crate) struct Got {
     file: PathBuf,
     format: Option<Format>,
     _keep: Box<dyn Any + Send>,
@@ -26,7 +26,7 @@ pub struct Got {
 impl Got {
     /// A file, its format when the library holds that kind, and whatever must live as long as the
     /// file does (its temp folder).
-    pub fn new(file: PathBuf, format: Option<Format>, keep: impl Any + Send) -> Self {
+    pub(crate) fn new(file: PathBuf, format: Option<Format>, keep: impl Any + Send) -> Self {
         Self {
             file,
             format,
@@ -38,19 +38,19 @@ impl Got {
 impl Got {
     /// The audio file.
     #[must_use]
-    pub fn file(&self) -> &Path {
+    pub(crate) fn file(&self) -> &Path {
         &self.file
     }
 
     /// The file's format when the library holds that kind of file as it is.
     #[must_use]
-    pub const fn format(&self) -> Option<Format> {
+    pub(crate) const fn format(&self) -> Option<Format> {
         self.format
     }
 }
 
 /// What intake asks of `YouTube`: match a song, fetch an address.
-pub trait Fetching: Send + Sync + 'static {
+pub(crate) trait Fetching: Send + Sync + 'static {
     /// Finds the song on `YouTube` Music.
     fn find<'a>(&'a self, song: &'a WantedSong) -> BoxFuture<'a, MatchOutcome>;
 
@@ -97,7 +97,7 @@ impl Fetching for Live {
 }
 
 /// Takes claimed songs into the library.
-pub struct Intake {
+pub(crate) struct Intake {
     config: Config,
     fetching: Arc<dyn Fetching>,
 }
@@ -105,13 +105,13 @@ pub struct Intake {
 impl Intake {
     /// Intake over the real `YouTube`.
     #[must_use]
-    pub fn live(config: Config) -> Self {
+    pub(crate) fn live(config: Config) -> Self {
         Self::new(config, Arc::new(Live::default()))
     }
 
     /// Intake over `fetching`.
     #[must_use]
-    pub fn new(config: Config, fetching: Arc<dyn Fetching>) -> Self {
+    pub(crate) fn new(config: Config, fetching: Arc<dyn Fetching>) -> Self {
         Self { config, fetching }
     }
 
@@ -119,7 +119,7 @@ impl Intake {
     ///
     /// # Errors
     /// A failure that would repeat for every song stops the stage (a missing tool).
-    pub async fn take(&self, claimed: &Claimed) -> Result<DownloadOutcome, ErrorInfo> {
+    pub(crate) async fn take(&self, claimed: &Claimed) -> Result<DownloadOutcome, ErrorInfo> {
         match self.attempt(claimed).await {
             Ok(outcome) => Ok(outcome),
             Err(Trouble::Song(reason)) => Ok(DownloadOutcome::Failed { reason }),

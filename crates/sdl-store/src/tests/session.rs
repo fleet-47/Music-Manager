@@ -270,3 +270,50 @@ fn the_pieces_of_the_third_run_are_set_read_back_and_gone_after_a_reopen() -> Te
     assert!(reopened.sources_form.is_none());
     Ok(())
 }
+
+#[test]
+fn an_open_form_is_changed_in_place_and_a_closed_form_stays_closed() -> TestResult {
+    let store = Store::open_in_memory()?;
+    store.update_sources_form(|form| form.sign_in = SignInState::SignedIn)?;
+    store.update_destinations_form(|form| form.plan = Some(PlanStatus::Working))?;
+    let state = store.state(&OWN, NOW)?;
+    assert_eq!(
+        state.sources_form, None,
+        "a closed Sources form stays closed"
+    );
+    assert_eq!(
+        state.destinations_form, None,
+        "a closed Destinations form stays closed"
+    );
+
+    store.set_session(Session::SourcesForm(Some(SourcesForm {
+        sign_in: SignInState::Checking,
+        lists: Arc::from([]),
+        folders: Arc::from(["Music".to_owned()]),
+    })))?;
+    store.set_session(Session::DestinationsForm(Some(DestinationsForm {
+        playlists: Arc::from(["Mix".to_owned()]),
+        folders: Arc::from([]),
+        plan: None,
+    })))?;
+    store.update_sources_form(|form| form.sign_in = SignInState::SignedIn)?;
+    store.update_destinations_form(|form| form.plan = Some(PlanStatus::Working))?;
+    let state = store.state(&OWN, NOW)?;
+    assert_eq!(
+        state.sources_form,
+        Some(SourcesForm {
+            sign_in: SignInState::SignedIn,
+            lists: Arc::from([]),
+            folders: Arc::from(["Music".to_owned()]),
+        })
+    );
+    assert_eq!(
+        state.destinations_form,
+        Some(DestinationsForm {
+            playlists: Arc::from(["Mix".to_owned()]),
+            folders: Arc::from([]),
+            plan: Some(PlanStatus::Working),
+        })
+    );
+    Ok(())
+}

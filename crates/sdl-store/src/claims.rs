@@ -1,5 +1,7 @@
 //! Claiming songs for a stage, releasing a claim, and settling an outcome (F14).
 
+use std::path::PathBuf;
+
 use rusqlite::types::Value;
 use rusqlite::{Row, Transaction, params};
 use sdl_core::{
@@ -53,8 +55,11 @@ pub(crate) fn route_text(route: &Route) -> (Option<&'static str>, Option<String>
     }
 }
 
-/// A claimed song from a row of `n, uid, library, wanted, route_kind, route_url`.
-fn claimed_of(row: &Row<'_>) -> rusqlite::Result<(i64, String, String, String, Route)> {
+/// A claimed row: its number, song ID, library, wanted song, route and file.
+type ClaimedRow = (i64, String, String, String, Route, Option<String>);
+
+/// A claimed song from a row of `n, uid, library, wanted, route_kind, route_url, path`.
+fn claimed_of(row: &Row<'_>) -> rusqlite::Result<ClaimedRow> {
     let kind: Option<String> = row.get(4)?;
     Ok((
         row.get(0)?,
@@ -62,7 +67,17 @@ fn claimed_of(row: &Row<'_>) -> rusqlite::Result<(i64, String, String, String, R
         row.get(2)?,
         row.get(3)?,
         route_of(kind.as_deref(), row.get(5)?),
+        row.get(6)?,
     ))
+}
+
+/// A song the genre stage has claimed, and its file in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreClaim {
+    /// The claimed song.
+    pub claimed: Claimed,
+    /// Its file.
+    pub file: PathBuf,
 }
 
 impl Store {
@@ -73,6 +88,32 @@ impl Store {
     /// # Errors
     /// SQLite refused.
     pub fn claim(&self, stage: Stage, how_many: usize) -> Result<Vec<Claimed>, StoreError> {
+        Ok(self
+            .claim_with_files(stage, how_many)?
+            .into_iter()
+            .map(|(claimed, _)| claimed)
+            .collect())
+    }
+
+    /// The genre stage's claim: up to `how_many` *downloaded* songs waiting for a genre, oldest
+    /// first, each with its file, held until settled or released.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn claim_genres(&self, how_many: usize) -> Result<Vec<GenreClaim>, StoreError> {
+        Ok(self
+            .claim_with_files(Stage::Genre, how_many)?
+            .into_iter()
+            .filter_map(|(claimed, file)| file.map(|file| GenreClaim { claimed, file }))
+            .collect())
+    }
+
+    /// Claims for `stage`, each song with its file when it has one.
+    fn claim_with_files(
+        &self,
+        stage: Stage,
+        how_many: usize,
+    ) -> Result<Vec<(Claimed, Option<PathBuf>)>, StoreError> {
         let wanted = match stage {
             Stage::Download => {
                 "state = 'wanted' AND (decided = 1 OR EXISTS (
@@ -80,7 +121,7 @@ impl Store {
                       ON source.library = membership.library AND source.id = membership.source
                     WHERE membership.song = song.n AND source.ticked = 1))"
             }
-            Stage::Genre => "state = 'downloaded' AND genre = 'waiting'",
+            Stage::Genre => "state = 'downloaded' AND genre = 'waiting' AND path IS NOT NULL",
         };
         self.with(|conn| {
             let tx = conn.transaction()?;
@@ -88,7 +129,7 @@ impl Store {
             let places = found.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
             let rows = {
                 let mut query = tx.prepare(&format!(
-                    "SELECT n, uid, library, wanted, route_kind, route_url FROM song
+                    "SELECT n, uid, library, wanted, route_kind, route_url, path FROM song
                      WHERE {wanted} AND library IN ({places})
                        AND n NOT IN (SELECT song FROM in_hand)
                      ORDER BY n LIMIT ?"
@@ -100,17 +141,20 @@ impl Store {
                     .collect::<Result<Vec<_>, _>>()?
             };
             let mut claimed = Vec::new();
-            for (n, uid, library, wanted, route) in rows {
+            for (n, uid, library, wanted, route, path) in rows {
                 tx.execute(
                     "INSERT INTO in_hand (song, stage) VALUES (?1, ?2)",
                     params![n, stage_text(stage)],
                 )?;
-                claimed.push(Claimed {
-                    id: SongId(uid),
-                    library: LibraryId::from(library),
-                    song: toml::from_str::<WantedSong>(&wanted)?,
-                    route,
-                });
+                claimed.push((
+                    Claimed {
+                        id: SongId(uid),
+                        library: LibraryId::from(library),
+                        song: toml::from_str::<WantedSong>(&wanted)?,
+                        route,
+                    },
+                    path.map(PathBuf::from),
+                ));
             }
             tx.commit()?;
             Ok(claimed)
