@@ -3,8 +3,13 @@
 
 use std::time::Duration;
 
+use innertube_rs::parser::music::MusicResponsiveListItemNode;
+use innertube_rs::parser::{NodeListExt, Parser};
+use innertube_rs::utils::proto::encode_music_search_filter;
 use innertube_rs::{Innertube, MusicSearchFilter};
 use sdl_core::{Candidate, MatchOutcome, WantedSong};
+
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::YoutubeError;
 
@@ -119,6 +124,81 @@ fn close_match(a: &str, b: &str) -> Option<f64> {
     (similarity >= SIMILARITY_MIN).then_some(similarity)
 }
 
+/// An artist's name as it is compared (F3): accents folded, then [`normalise`], then a leading
+/// "the" dropped when something follows it.
+fn artist_key(name: &str) -> String {
+    let folded: String = name
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect();
+    let plain = normalise(&folded);
+    match plain.strip_prefix("the ") {
+        Some(rest) if !rest.is_empty() => rest.to_owned(),
+        _ => plain,
+    }
+}
+
+/// The artists a title names in a bracketed part that begins with `feat`, `featuring`, `ft` or
+/// `with`, each as an [`artist_key`]. A bracket that names no feature gives none.
+fn featured_artists(title: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut inner: Option<String> = None;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '{' => inner = Some(String::new()),
+            ')' | ']' | '}' => {
+                if let Some(part) = inner.take() {
+                    let lower = part.trim().to_lowercase();
+                    let credit = ["featuring ", "feat. ", "feat ", "ft. ", "ft ", "with "]
+                        .iter()
+                        .find_map(|keyword| lower.strip_prefix(keyword));
+                    if let Some(credit) = credit {
+                        names.extend(
+                            credit
+                                .replace(" and ", ",")
+                                .split([',', '&'])
+                                .map(artist_key)
+                                .filter(|name| !name.is_empty()),
+                        );
+                    }
+                }
+            }
+            _ => {
+                if let Some(part) = inner.as_mut() {
+                    part.push(c);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The best similarity between an artist the wanted song names and one the result credits, or
+/// `None` when none matches (F3). Besides name against name: all the wanted names as one credit
+/// line against one credited name, and the other way round; and a wanted name against an artist
+/// the result's title features.
+fn artist_match(wanted: &Wanted<'_>, found: &Found) -> Option<f64> {
+    let mut want: Vec<String> = wanted.artists.iter().map(|a| artist_key(a)).collect();
+    let mut have: Vec<String> = found.artists.iter().map(|a| artist_key(a)).collect();
+    let (want_line, have_line) = (want.join(" "), have.join(" "));
+    if have.len() > 1 {
+        have.push(have_line);
+    }
+    have.extend(featured_artists(&found.title));
+    if want.len() > 1 {
+        want.push(want_line);
+    }
+    let mut best: Option<f64> = None;
+    for wanted_name in &want {
+        for credited in &have {
+            if let Some(similarity) = close_match(wanted_name, credited) {
+                best = Some(best.map_or(similarity, |top| top.max(similarity)));
+            }
+        }
+    }
+    best
+}
+
 /// The score of one result, or `None` when it does not pass (F3).
 fn score(wanted: &Wanted<'_>, found: &Found) -> Option<f64> {
     let duration = found.duration?;
@@ -130,16 +210,7 @@ fn score(wanted: &Wanted<'_>, found: &Found) -> Option<f64> {
     if !titles_match(&want_title, &found_title) {
         return None;
     }
-    let found_artists: Vec<String> = found.artists.iter().map(|a| normalise(a)).collect();
-    let mut best_artist: Option<f64> = None;
-    for want in wanted.artists.iter().map(|a| normalise(a)) {
-        for have in &found_artists {
-            if let Some(similarity) = close_match(&want, have) {
-                best_artist = Some(best_artist.map_or(similarity, |best| best.max(similarity)));
-            }
-        }
-    }
-    let artist = best_artist?;
+    let artist = artist_match(wanted, found)?;
     let album = found.album.as_deref().map_or(0.0, |album| {
         if close_match(&normalise(wanted.album), &normalise(album)).is_some() {
             ALBUM_BONUS
@@ -157,7 +228,8 @@ fn score(wanted: &Wanted<'_>, found: &Found) -> Option<f64> {
 /// A result passes when its duration is within 3 s of the wanted song's, its title matches and at least
 /// one artist matches. Text is compared after [`normalise`]; titles match when
 /// `strsim::jaro_winkler` is at least 0.9 or the shorter is a whole-word prefix of the longer;
-/// artists match by similarity alone; empty text matches nothing. Score = title similarity +
+/// artists match by similarity alone, as [`artist_match`] compares them; empty text matches
+/// nothing. Score = title similarity +
 /// best artist similarity + 0.5 when the album titles match.
 fn best_match(wanted: &Wanted<'_>, found: &[Found]) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
@@ -211,7 +283,7 @@ impl Matcher {
     /// first query that has one is [`MatchOutcome::Matched`].
     ///
     /// When nothing passes the song is [`MatchOutcome::Held`], carrying up to 5 results found
-    /// (the ISRC query's first, then the text query's, each once) and a plain reason. A song with
+    /// (the text query's first, then the ISRC query's, each once) and a plain reason. A song with
     /// no known duration cannot be checked, so it is held too (the reason says so). A search that
     /// fails is [`MatchOutcome::Failed`], never held.
     pub async fn find(&self, song: &WantedSong) -> MatchOutcome {
@@ -221,7 +293,7 @@ impl Matcher {
             album: song.album.as_deref().unwrap_or_default(),
             duration: song.duration,
         };
-        let mut seen: Vec<Found> = Vec::new();
+        let mut rounds: Vec<Vec<Found>> = Vec::new();
         let first_artist = song.artists.first().map_or("", String::as_str);
         let text_query = format!("{first_artist} {}", song.title);
         let queries = song
@@ -232,64 +304,116 @@ impl Matcher {
         for query in queries {
             match self.search(query).await {
                 Ok(results) => {
-                    if let Some(hit) = settle(&wanted, &mut seen, results) {
+                    if let Some(hit) = settle(&wanted, &mut rounds, results) {
                         return MatchOutcome::Matched(hit);
                     }
                 }
                 Err(error) => return MatchOutcome::Failed(error.to_string()),
             }
         }
-        held(&wanted, &seen)
+        held(&wanted, &rounds)
     }
 
+    /// The same request `Innertube::search_music` makes (Songs filter), read from the parsed items
+    /// rather than from `MusicTrackItem`: `innertube-rs` 0.12 keeps an artist only when its name
+    /// links to an artist page, so an artist without a page is missing from `MusicTrackItem`. Its
+    /// name is still in the item's subtitle, which [`credited_artists`] reads.
     async fn search(&self, query: &str) -> Result<Vec<Found>, YoutubeError> {
-        let results = self
+        let failed = |error: &dyn std::fmt::Display| YoutubeError::Search(error.to_string());
+        let params =
+            encode_music_search_filter(MusicSearchFilter::Songs).map_err(|e| failed(&e))?;
+        let response = self
             .client
-            .search_music(query, Some(MusicSearchFilter::Songs))
+            .session
+            .post_innertube_client(
+                "YTMUSIC",
+                "/search",
+                serde_json::json!({ "query": query, "params": params }),
+            )
             .await
-            .map_err(|e| YoutubeError::Search(e.to_string()))?;
-        Ok(results
-            .songs
+            .map_err(|e| failed(&e))?;
+        let raw: serde_json::Value = response.json().await.map_err(|e| failed(&e))?;
+        Ok(Parser::parse_tree(&raw)
+            .find_music_items()
             .into_iter()
             .take(RESULTS_CHECKED)
-            .map(|song| Found {
-                video_id: song.video_id,
-                title: song.title,
-                artists: song.artists.into_iter().map(|a| a.name).collect(),
-                album: song.album.map(|a| a.title),
-                duration: song.duration_ms.map(Duration::from_millis),
-            })
+            .map(Found::from_item)
             .collect())
     }
 }
 
+impl Found {
+    fn from_item(item: &MusicResponsiveListItemNode) -> Self {
+        Self {
+            video_id: item.id.clone().unwrap_or_default(),
+            title: item.title.clone(),
+            artists: credited_artists(
+                item.artists.iter().map(|a| a.name.clone()).collect(),
+                item.subtitle.as_deref(),
+            ),
+            album: item.album.clone(),
+            duration: item.duration_ms.map(Duration::from_millis),
+        }
+    }
+}
+
+/// The artists a result credits (pure): the `linked` names, then each name in the subtitle's
+/// credit (its text before the first ` • `) that is not one of them. The linked names are taken
+/// out of the credit first, so a linked name holding `,` or `&` stays whole; the rest is split at
+/// `,` and `&`.
+fn credited_artists(linked: Vec<String>, subtitle: Option<&str>) -> Vec<String> {
+    let Some(credit) = subtitle.and_then(|text| text.split(" • ").next()) else {
+        return linked;
+    };
+    let mut rest = credit.to_owned();
+    for name in linked.iter().filter(|name| !name.is_empty()) {
+        rest = rest.replacen(name.as_str(), ",", 1);
+    }
+    let mut artists = linked;
+    for name in rest.split([',', '&']).map(str::trim) {
+        if !name.is_empty() && !artists.iter().any(|have| have == name) {
+            artists.push(name.to_owned());
+        }
+    }
+    artists
+}
+
 /// One round of the rule (pure): the best passing result of `results` as a candidate, or `None`
-/// after adding them to `seen` (the candidates [`held`] shows when no round passes).
-fn settle(wanted: &Wanted<'_>, seen: &mut Vec<Found>, results: Vec<Found>) -> Option<Candidate> {
+/// after adding them to `rounds` (what [`held`] shows when no round passes).
+fn settle(
+    wanted: &Wanted<'_>,
+    rounds: &mut Vec<Vec<Found>>,
+    results: Vec<Found>,
+) -> Option<Candidate> {
     if let Some(hit) = best_match(wanted, &results).and_then(|index| results.get(index)) {
         return Some(hit.to_candidate());
     }
-    merge_found(seen, results);
+    rounds.push(results);
     None
 }
 
-/// The outcome when no round passed (pure): [`MatchOutcome::Held`] with the results seen (the ISRC
-/// query's first, then the text query's, each once, at most 5) and the plain reason.
-fn held(wanted: &Wanted<'_>, seen: &[Found]) -> MatchOutcome {
+/// The outcome when no round passed (pure): [`MatchOutcome::Held`] with the results of the rounds,
+/// the last round's first (the text query's, then the ISRC query's), each video once, at most 5,
+/// and the plain reason.
+fn held(wanted: &Wanted<'_>, rounds: &[Vec<Found>]) -> MatchOutcome {
+    let mut shown = Vec::new();
+    for round in rounds.iter().rev() {
+        merge_found(&mut shown, round);
+    }
     MatchOutcome::Held {
-        reason: held_reason(wanted, seen),
-        candidates: seen.iter().map(Found::to_candidate).collect(),
+        reason: held_reason(wanted, &shown),
+        candidates: shown.iter().map(Found::to_candidate).collect(),
     }
 }
 
 /// Add `results` to `seen`, skipping video IDs already there, up to [`RESULTS_CHECKED`] in all.
-fn merge_found(seen: &mut Vec<Found>, results: Vec<Found>) {
+fn merge_found(seen: &mut Vec<Found>, results: &[Found]) {
     for result in results {
         if seen.len() >= RESULTS_CHECKED {
             break;
         }
         if !seen.iter().any(|have| have.video_id == result.video_id) {
-            seen.push(result);
+            seen.push(result.clone());
         }
     }
 }
@@ -488,6 +612,48 @@ mod tests {
     }
 
     #[test]
+    fn an_artist_matches_with_accents_folded_and_a_leading_the_dropped() {
+        let accented = found("Get Lucky", &["Rude."], None, 369);
+        assert!(matches("Get Lucky", "RŮDE", &accented));
+        let with_the = found("Get Lucky", &["The Black Eyed Peas"], None, 369);
+        assert!(matches("Get Lucky", "Black Eyed Peas", &with_the));
+        let without_the = found("Get Lucky", &["Black Eyed Peas"], None, 369);
+        assert!(matches("Get Lucky", "The Black Eyed Peas", &without_the));
+    }
+
+    #[test]
+    fn a_full_credit_line_matches_the_same_artists_listed_one_by_one() {
+        let split = found("Get Lucky", &["Daryl Hall", "John Oates"], None, 369);
+        assert!(matches("Get Lucky", "Daryl Hall & John Oates", &split));
+        let joined = found("Get Lucky", &["Daryl Hall & John Oates"], None, 369);
+        let artists = names(&["Daryl Hall", "John Oates"]);
+        // One name of the two already matches nothing here: only the whole line does.
+        let mut spotify = wanted(&artists[..]);
+        spotify.title = "Get Lucky";
+        assert!(best_match(&spotify, std::slice::from_ref(&joined)).is_some());
+        // Half a credit line is not the line.
+        let half = found("Get Lucky", &["Daryl Hall"], None, 369);
+        assert!(!matches("Get Lucky", "John Oates", &half));
+    }
+
+    #[test]
+    fn an_artist_named_in_the_results_featuring_part_matches() {
+        let featured = found(
+            "Get Lucky (feat. Ninjoi. & Sleepy Fish)",
+            &["Kupla"],
+            None,
+            369,
+        );
+        assert!(matches("Get Lucky", "Ninjoi.", &featured));
+        assert!(matches("Get Lucky", "Sleepy Fish", &featured));
+        // A bracket that names no feature gives no artist.
+        let live = found("Get Lucky (Ninjoi. Live)", &["Kupla"], None, 369);
+        assert!(!matches("Get Lucky", "Ninjoi.", &live));
+        let other = found("Get Lucky (feat. Somebody Else)", &["Kupla"], None, 369);
+        assert!(!matches("Get Lucky", "Ninjoi.", &other));
+    }
+
+    #[test]
     fn artist_inside_a_longer_name_is_not_a_match() {
         let result = found("Get Lucky", &["The Daft Punk Experience"], None, 369);
         assert!(!matches("Get Lucky", "Daft Punk", &result));
@@ -565,7 +731,7 @@ mod tests {
             ..found("t", &["a"], None, 1)
         };
         let mut seen = vec![make("a"), make("b")];
-        merge_found(&mut seen, ["b", "c", "d", "e", "f"].map(make).to_vec());
+        merge_found(&mut seen, &["b", "c", "d", "e", "f"].map(make));
         let ids: Vec<&str> = seen.iter().map(|f| f.video_id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c", "d", "e"]);
     }
@@ -596,7 +762,7 @@ mod tests {
             vec![with_id("isrc-hit", plain_get_lucky())],
         );
         assert_eq!(hit.map(|c| c.video_id), Some("isrc-hit".to_owned()));
-        assert_eq!(seen, Vec::new());
+        assert_eq!(seen, Vec::<Vec<Found>>::new());
     }
 
     #[test]
@@ -609,7 +775,7 @@ mod tests {
         assert!(settle(&wanted, &mut seen, vec![off("b"), off("c")]).is_none());
         let (candidates, reason) = held_parts(held(&wanted, &seen))?;
         let ids: Vec<&str> = candidates.iter().map(|c| c.video_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(ids, ["b", "c", "a"]);
         assert!(reason.contains("closely enough"));
         Ok(())
     }
@@ -633,6 +799,122 @@ mod tests {
         Ok(())
     }
 
+    /// A result as `YouTube` Music returned it for "Bad, Bad Leroy Brown" (2026-12-08).
+    fn leroy_result(id: &str, title: &str, artist: &str, secs: u64) -> Found {
+        with_id(id, found(title, &[artist], None, secs))
+    }
+
+    #[test]
+    fn a_held_song_shows_the_text_query_results_before_the_isrc_query_junk() -> Result<(), String> {
+        let artists = names(&["Jim Croce"]);
+        let wanted = Wanted {
+            title: "Bad, Bad Leroy Brown",
+            artists: &artists,
+            album: "Life & Times",
+            duration: Some(Duration::from_secs(179)),
+        };
+        let isrc_round = vec![
+            leroy_result("b_BxcG5UUDo", "#G1MMEF4TB3A7", "Silent Xords", 202),
+            leroy_result("4-8naMGyMQs", "Bad, Bad Leroy Brown", "Jim Croce", 183),
+            leroy_result("oGkvuHw7Fj0", "BLOCKKIDS", "THIZZY52", 149),
+            leroy_result("wm_UV_wUebs", "Yoyo (feat. Gzuz)", "DON XHONI", 152),
+            leroy_result("ftfiTdExQtk", "Noord Africano", "3robi", 172),
+        ];
+        let text_round = vec![
+            leroy_result("JzYf6qskdfA", "Bad, Bad Leroy Brown", "Jim Croce", 183),
+            leroy_result("T7IiaqFIDmI", "Bad Bad, Leroy Brown", "Jim Croce", 170),
+            leroy_result("4xIXQOwnO3M", "Bad, Bad Leroy Brown", "Glen Yorga", 165),
+            leroy_result(
+                "OhdQShYtIr4",
+                "Bad Leroy Brown (Re-Recorded)",
+                "The Drifters",
+                181,
+            ),
+            leroy_result(
+                "1SULVCWbFUI",
+                "Workin’ at the Car Wash Blues",
+                "Jim Croce",
+                155,
+            ),
+        ];
+        let mut seen = Vec::new();
+        assert!(settle(&wanted, &mut seen, isrc_round).is_none());
+        assert!(settle(&wanted, &mut seen, text_round).is_none());
+        let (candidates, _) = held_parts(held(&wanted, &seen))?;
+        let ids: Vec<&str> = candidates.iter().map(|c| c.video_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "JzYf6qskdfA",
+                "T7IiaqFIDmI",
+                "4xIXQOwnO3M",
+                "OhdQShYtIr4",
+                "1SULVCWbFUI"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_artist_without_a_link_is_read_from_the_subtitle() {
+        assert_eq!(
+            credited_artists(Vec::new(), Some("Oliver Riot • Hallucinate • 4:28")),
+            ["Oliver Riot"]
+        );
+        assert_eq!(
+            credited_artists(
+                names(&["Silent Xords"]),
+                Some("The Operation & Silent Xords • KICK & SWITCH • 3:22")
+            ),
+            ["Silent Xords", "The Operation"]
+        );
+        assert_eq!(
+            credited_artists(
+                names(&["53 UNIVERSE", "YBJ"]),
+                Some("53 UNIVERSE, AMK, IMRN & YBJ • M16 • 3:04")
+            ),
+            ["53 UNIVERSE", "YBJ", "AMK", "IMRN"]
+        );
+    }
+
+    #[test]
+    fn linked_names_holding_separators_stay_whole() {
+        assert_eq!(
+            credited_artists(
+                names(&["Earth, Wind & Fire"]),
+                Some("Earth, Wind & Fire • Raise! • 5:40")
+            ),
+            ["Earth, Wind & Fire"]
+        );
+        assert_eq!(
+            credited_artists(
+                names(&["Vishal & Shekhar", "Vishal Dadlani"]),
+                Some("Vishal & Shekhar & Vishal Dadlani • Dostana • 4:38")
+            ),
+            ["Vishal & Shekhar", "Vishal Dadlani"]
+        );
+        assert_eq!(credited_artists(names(&["A"]), None), ["A"]);
+    }
+
+    #[test]
+    fn ivory_black_matches_once_its_unlinked_artist_is_read() {
+        let artists = names(&["Oliver Riot"]);
+        let wanted = Wanted {
+            title: "Ivory Black",
+            artists: &artists,
+            album: "Hallucinate",
+            duration: Some(Duration::from_secs(267)),
+        };
+        let result = Found {
+            video_id: "Ellh4eiYjE8".into(),
+            title: "Ivory Black".into(),
+            artists: credited_artists(Vec::new(), Some("Oliver Riot • Hallucinate • 4:28")),
+            album: Some("Hallucinate".into()),
+            duration: Some(Duration::from_secs(268)),
+        };
+        assert_eq!(best_match(&wanted, &[result]), Some(0));
+    }
+
     fn held_parts(outcome: MatchOutcome) -> Result<(Vec<Candidate>, String), String> {
         match outcome {
             MatchOutcome::Held { candidates, reason } => Ok((candidates, reason)),
@@ -640,6 +922,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod probe;
