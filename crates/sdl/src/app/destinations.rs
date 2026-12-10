@@ -104,7 +104,7 @@ fn answer(state: &State, input: &Input) -> Option<DestinationAnswer> {
     })
 }
 
-fn summary(plan: &PlanSummary, name: &str) -> String {
+fn summary(plan: &PlanSummary, name: &str, without_genre: u64) -> String {
     let about = if plan.estimated { "about " } else { "" };
     let mut text = format!(
         "{}, {about}{} to copy · {} already there",
@@ -119,6 +119,12 @@ fn summary(plan: &PlanSummary, name: &str) -> String {
         text = format!(
             "{text} · {} not found in the library",
             sdl_core::words::thousands(plan.missing)
+        );
+    }
+    if without_genre > 0 {
+        text = format!(
+            "{text} · {} songs have no genre yet and will be copied without one",
+            sdl_core::words::thousands(usize::try_from(without_genre).unwrap_or(usize::MAX))
         );
     }
     text
@@ -236,10 +242,18 @@ pub(super) fn describe(state: &State, input: &Input) -> Description {
                 ));
             }
             description
-                .summary(summary(plan, &name.unwrap_or_default()))
+                .summary(summary(
+                    plan,
+                    &name.unwrap_or_default(),
+                    state.destinations.waiting_for_genre,
+                ))
                 .missing(missing)
                 .may_continue(plan.can_start())
         }
+        // Nothing to work out until a destination is chosen.
+        (_, None) => description
+            .summary("Choose a destination")
+            .may_continue(false),
         (Some(PlanStatus::Working) | None, _) => description
             .busy("Working out what to copy")
             .may_continue(false),
@@ -255,6 +269,8 @@ impl DestinationsPopup {
         let choice = line.map(|line| line.choice.clone()).unwrap_or_default();
         if let Some(line) = line {
             input.set_chosen(DESTINATION, &line.destination.id.0);
+            // Opened on a line: Enter starts it as soon as its plan is ready.
+            input.set_focus(sdl_form::Focus::Primary);
         }
         let format = FORMATS
             .iter()
@@ -307,11 +323,18 @@ impl App {
         mut form: DestinationsPopup,
         action: Action<'_>,
     ) -> Vec<Cmd> {
-        let description = describe(&self.state, &form.input);
+        let description =
+            crate::view::popups::fitted(describe(&self.state, &form.input), &form.input, self.size);
         let reaction = sdl_form::update(&description, &mut form.input, action);
         let (commands, keep) = match reaction {
             Reaction::Changed(_) => (Self::show_destination(&self.state, &form.input), true),
-            Reaction::Continue => (vec![Cmd::Send(Command::StartSyncOut)], false),
+            Reaction::Continue => {
+                // The card's head follows the destination started.
+                if let Some(shown) = answer(&self.state, &form.input) {
+                    self.destination = Some(shown.destination.id);
+                }
+                (vec![Cmd::Send(Command::StartSyncOut)], false)
+            }
             Reaction::Cancel => (vec![Cmd::Send(Command::CloseDestinations)], false),
             _ => (Vec::new(), true),
         };

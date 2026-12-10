@@ -27,16 +27,11 @@ fn a_waiting_song_has_the_hourglass_and_a_finished_one_the_tick_on_every_card() 
         .map(|row| row.chars().skip(61).take(37).collect())
         .collect();
     assert!(shows(&library, "✓ 1,802  ⧗ 240  ∅ 11"), "{library:#?}");
-    // Destinations: to copy is the hourglass, on the card and on the destination's line; the
-    // border says how many songs wait for a genre with the hourglass and the word.
+    // Destinations: to copy is the hourglass, on the card and on the destination's line.
     let destinations: Vec<String> = lines.iter().map(|row| destinations(row)).collect();
     assert!(shows(&destinations, "✓ 1,792  ⧗ 261"), "{destinations:#?}");
-    let snowsky = row_of(&destinations, "● SNOWSKY As is").ok_or("no SNOWSKY line")?;
+    let snowsky = row_of(&destinations, "› ● SNOWSKY").ok_or("no SNOWSKY line")?;
     assert!(destinations[snowsky].contains("⧗ 261"), "{destinations:#?}");
-    assert!(
-        destinations[0].contains("⧗ 240 genres"),
-        "{destinations:#?}"
-    );
     // Single links are the link arrow.
     let single = row_of(&lines, "Links").ok_or("no Links line")?;
     assert!(sources(&lines[single]).contains("↗ Links"), "{lines:#?}");

@@ -205,6 +205,7 @@ pub struct Description {
     pub busy: Option<String>,
     pub can_continue: bool,
     pub primary: String,
+    pub list_rows: u16,
 }
 
 impl Description {
@@ -221,6 +222,7 @@ impl Description {
             busy: None,
             can_continue: true,
             primary: "Continue".to_owned(),
+            list_rows: crate::LIST_ROWS,
         }
     }
 
@@ -264,6 +266,14 @@ impl Description {
     #[must_use]
     pub fn may_continue(mut self, yes: bool) -> Self {
         self.can_continue = yes;
+        self
+    }
+
+    /// Rows each tick list and list shows at once (at least one); [`crate::LIST_ROWS`] unless
+    /// the app gives more, as a tall terminal has room for.
+    #[must_use]
+    pub fn list_rows(mut self, rows: u16) -> Self {
+        self.list_rows = rows.max(1);
         self
     }
 

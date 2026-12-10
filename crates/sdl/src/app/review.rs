@@ -186,6 +186,12 @@ fn detail(song: &HeldSong, input: &Input) -> Description {
 /// Review as the state and the popup say it is: one song's detail while it is shown, else the
 /// list.
 pub(super) fn describe<'a>(state: &State, popup: &'a ReviewPopup) -> (Description, &'a Input) {
+    if !matches!(state.songs_open, Some(SongList::Review(_))) {
+        let loading = Description::new("Review")
+            .busy("Loading")
+            .may_continue(false);
+        return (loading, &popup.list);
+    }
     let songs = held(state);
     if let Some(shown) = &popup.detail
         && let Some(song) = songs.iter().find(|song| song.id == shown.song)
@@ -211,10 +217,19 @@ fn choice_of(song: &HeldSong, input: &Input) -> Option<ReviewChoice> {
     })
 }
 
+/// Filter Review's list to `title`, so it opens on that song.
+pub(super) fn filter_to(popup: &mut ReviewPopup, title: &str) {
+    popup.list.set_filter(SONGS, title);
+}
+
 impl ReviewPopup {
     /// Bring the popup in line with the state: choices for songs that left are dropped, and a
     /// detail whose song left is closed.
     pub(super) fn prepare(&mut self, state: &State) {
+        // Only against Review's own songs: before they arrive nothing is dropped.
+        if !matches!(state.songs_open, Some(SongList::Review(_))) {
+            return;
+        }
         let songs = held(state);
         self.chosen
             .retain(|id, _| songs.iter().any(|song| song.id == *id));
@@ -228,7 +243,86 @@ impl ReviewPopup {
     }
 }
 
+/// The detail of `song` with what was chosen for it so far, if anything.
+fn detail_of(song: &SongId, chosen: &BTreeMap<SongId, ReviewChoice>) -> ReviewDetail {
+    let mut input = Input::new();
+    if let Some(choice) = chosen.get(song) {
+        let id = match choice {
+            ReviewChoice::Candidate(candidate) => candidate.video_id.clone(),
+            ReviewChoice::OwnAudio => OWN_AUDIO.to_owned(),
+            ReviewChoice::PastedLink(link) => {
+                input.set_text(PASTED, link);
+                PASTE.to_owned()
+            }
+            ReviewChoice::Later => LATER.to_owned(),
+            ReviewChoice::Never => NEVER.to_owned(),
+        };
+        input.set_chosen(CHOICE, &id);
+    }
+    ReviewDetail {
+        song: song.clone(),
+        input,
+    }
+}
+
+/// What one key chooses in a song's detail (C3): `1` to `9` that candidate, `l` later, `n`
+/// never; `None` for any other key.
+fn quick_choice(song: &HeldSong, code: crossterm::event::KeyCode) -> Option<ReviewChoice> {
+    use crossterm::event::KeyCode;
+    match code {
+        KeyCode::Char('l') => Some(ReviewChoice::Later),
+        KeyCode::Char('n') => Some(ReviewChoice::Never),
+        KeyCode::Char(digit @ '1'..='9') => {
+            let at = usize::try_from(digit.to_digit(10)?).ok()?.checked_sub(1)?;
+            song.candidates
+                .get(at)
+                .cloned()
+                .map(ReviewChoice::Candidate)
+        }
+        _ => None,
+    }
+}
+
+/// How many choices, in words: `1 choice`, `12 choices`.
+#[must_use]
+pub fn choices_words(count: usize) -> String {
+    if count == 1 {
+        "1 choice".to_owned()
+    } else {
+        format!("{} choices", sdl_core::words::thousands(count))
+    }
+}
+
+/// The choices made in `popup` that Apply would send.
+#[must_use]
+pub fn to_apply(state: &State, popup: &ReviewPopup) -> Vec<(SongId, ReviewChoice)> {
+    decided(held(state), &popup.chosen)
+}
+
 impl App {
+    /// One key in a song's detail that chooses for it and moves on to the next held song, or
+    /// back to the list after the last; `None` when the key is not one of those, or the
+    /// keyboard is in the pasted link's box.
+    fn quick_pick(&self, popup: &mut ReviewPopup, action: &Action<'_>) -> Option<()> {
+        let Action::Key(key) = action else {
+            return None;
+        };
+        let shown = popup.detail.as_ref()?;
+        let songs = held(&self.state);
+        let at = songs.iter().position(|song| song.id == shown.song)?;
+        let song = songs.get(at)?;
+        let (description, _) = describe(&self.state, popup);
+        if shown.input.focus(&description) == sdl_form::Focus::Field(PASTED) {
+            return None;
+        }
+        let choice = quick_choice(song, key.code)?;
+        popup.chosen.insert(song.id.clone(), choice);
+        popup.detail = songs
+            .get(at.saturating_add(1))
+            .map(|next| detail_of(&next.id, &popup.chosen));
+        Some(())
+    }
+
     /// Open Review for the chosen source line, or for all of them.
     pub(super) fn open_review(&mut self) -> Vec<Cmd> {
         self.popups.push(Popup::Review(ReviewPopup::default()));
@@ -246,11 +340,25 @@ impl App {
             self.popups.push(Popup::Review(popup));
             return vec![Cmd::Open(url)];
         }
-        let (description, _) = describe(&self.state, &popup);
+        if self.quick_pick(&mut popup, &action).is_some() {
+            self.popups.push(Popup::Review(popup));
+            return Vec::new();
+        }
+        let (description, input) = describe(&self.state, &popup);
+        let description = crate::view::popups::fitted(description, input, self.size);
         let reaction = match popup.detail.as_mut() {
             Some(shown) => sdl_form::update(&description, &mut shown.input, action),
             None => sdl_form::update(&description, &mut popup.list, action),
         };
+        // Esc in the list with choices made asks whether to apply them.
+        if reaction == Reaction::Cancel
+            && popup.detail.is_none()
+            && !to_apply(&self.state, &popup).is_empty()
+        {
+            self.popups.push(Popup::Review(popup));
+            self.popups.push(Popup::ApplyChoices { yes: true });
+            return Vec::new();
+        }
         let commands = self.review_reaction(&mut popup, reaction);
         if let Some(commands) = commands {
             return commands;
@@ -281,24 +389,7 @@ impl App {
         let songs = held(&self.state);
         match (reaction, popup.detail.take()) {
             (Reaction::Activated { id, .. }, None) => {
-                let song = SongId(id);
-                let mut input = Input::new();
-                if songs.iter().any(|held| held.id == song)
-                    && let Some(choice) = popup.chosen.get(&song)
-                {
-                    let id = match choice {
-                        ReviewChoice::Candidate(candidate) => candidate.video_id.clone(),
-                        ReviewChoice::OwnAudio => OWN_AUDIO.to_owned(),
-                        ReviewChoice::PastedLink(link) => {
-                            input.set_text(PASTED, link);
-                            PASTE.to_owned()
-                        }
-                        ReviewChoice::Later => LATER.to_owned(),
-                        ReviewChoice::Never => NEVER.to_owned(),
-                    };
-                    input.set_chosen(CHOICE, &id);
-                }
-                popup.detail = Some(ReviewDetail { song, input });
+                popup.detail = Some(detail_of(&SongId(id), &popup.chosen));
                 None
             }
             (Reaction::Continue, Some(shown)) => {

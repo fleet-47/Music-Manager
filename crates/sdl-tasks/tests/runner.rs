@@ -2539,3 +2539,135 @@ async fn a_plan_for_a_known_destination_records_what_it_found_there() -> TestRes
     assert_eq!((line.songs_there, line.to_copy()), (1, 1));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_listing_shows_how_far_it_has_got_of_the_songs_the_form_said_the_list_has() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("Me"))?;
+    let stand = Stand::new()
+        .choices(vec![choice("liked-songs", "Liked Songs", 5)])
+        .list(
+            "liked-songs",
+            vec![
+                Ok(page(&[("s1", "A"), ("s2", "B")])),
+                Ok(page(&[("s3", "C")])),
+            ],
+        )
+        .gated("liked-songs");
+    let gate = Arc::clone(&stand.gate);
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    screen.commands.send(Command::OpenSources)?;
+    wait_for(&mut screen, |state| {
+        state
+            .sources_form
+            .as_ref()
+            .is_some_and(|form| !form.lists.is_empty())
+    })
+    .await?;
+    screen.commands.send(Command::StartSourcesSync {
+        ticked: vec![SourceId("liked-songs".to_owned())],
+        import: None,
+    })?;
+    wait_for(&mut screen, |state| {
+        state.sources.lines.iter().any(|line| {
+            line.listed
+                == Some(sdl_core::Listed {
+                    entries: 2,
+                    of: Some(5),
+                })
+        })
+    })
+    .await?;
+    gate.add_permits(1);
+    wait_for(&mut screen, |state| {
+        state
+            .sources
+            .lines
+            .iter()
+            .all(|line| line.listed.is_none() && line.last_sync.is_some())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reading_the_library_at_start_is_in_the_state_until_it_ends() -> TestResult {
+    let root = tempfile::tempdir()?;
+    unknown_files(root.path())?;
+    let hold = Arc::new(TagHold::default());
+    let _release = Release(Arc::clone(&hold));
+    let stand = Stand::new().holding_reconcile(&hold);
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    hold.reached().await?;
+    wait_for(&mut screen, |state| state.library.reading).await?;
+    hold.open();
+    wait_for(&mut screen, |state| !state.library.reading).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rate_limit_and_entries_left_out_are_notices_of_their_kind() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("Me"))?;
+    let limited = ErrorInfo::from(sdl_spotify::SpotifyError::RateLimited { retry_after: None });
+    let unreadable = Page {
+        unreadable: 2,
+        ..page(&[("s1", "A")])
+    };
+    let stand = Stand::new().list("liked-songs", vec![Ok(unreadable), Err(limited)]);
+    let (_runner, mut screen, _store) = start(root.path(), stand).await?;
+    screen.commands.send(Command::StartSourcesSync {
+        ticked: vec![SourceId("liked-songs".to_owned())],
+        import: None,
+    })?;
+    let state = wait_for(&mut screen, |state| state.notices.len() == 2).await?;
+    let kinds: Vec<sdl_core::NoticeKind> = state.notices.iter().map(|notice| notice.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            sdl_core::NoticeKind::RateLimit,
+            sdl_core::NoticeKind::Skipped
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sources_sync_tries_the_held_songs_again() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("Me"))?;
+    let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![LibraryId::Own]))?;
+    let liked = Source {
+        id: SourceId("liked-songs".to_owned()),
+        kind: SourceKind::Liked,
+        name: "Liked Songs".to_owned(),
+        address: None,
+    };
+    let mut listing = store.begin_listing(&LibraryId::Own, &liked)?;
+    listing.add_page(&page(&[("s1", "A"), ("s2", "B")]))?;
+    listing.finish(1)?;
+    for claimed in store.claim(Stage::Download, 2)? {
+        store.settle_download(
+            &claimed.id,
+            &DownloadOutcome::Held {
+                candidates: Vec::new(),
+                reason: "No match".to_owned(),
+            },
+            2,
+        )?;
+    }
+    let stand = Stand::new().list("liked-songs", vec![Ok(page(&[("s1", "A"), ("s2", "B")]))]);
+    let (_runner, mut screen, _store) = start_with(root.path(), store, None, stand).await?;
+    wait_for(&mut screen, |state| state.sources.counts.held == 2).await?;
+    screen.commands.send(Command::StartSourcesSync {
+        ticked: vec![SourceId("liked-songs".to_owned())],
+        import: None,
+    })?;
+    wait_for(&mut screen, |state| {
+        state.sources.counts.held == 0 && state.sources.counts.queued == 2
+    })
+    .await?;
+    Ok(())
+}

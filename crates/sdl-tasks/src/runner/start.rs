@@ -181,9 +181,13 @@ async fn reconcile_libraries(
     stop: &Arc<AtomicBool>,
     read: &ReadTags,
 ) {
+    if found.is_empty() {
+        return;
+    }
+    set_reading(ctx, true).await;
     for (id, library) in found {
         if stop.load(Ordering::SeqCst) {
-            return;
+            break;
         }
         let stop = Arc::clone(stop);
         let read = Arc::clone(read);
@@ -195,4 +199,16 @@ async fn reconcile_libraries(
         }
         ctx.touch();
     }
+    set_reading(ctx, false).await;
+}
+
+/// Records whether the libraries' files are being read (F14) and publishes.
+async fn set_reading(ctx: &Ctx, reading: bool) {
+    if let Err(info) = ctx
+        .blocking(move |store| store.set_session(Session::ReadingLibrary(reading)))
+        .await
+    {
+        ctx.notice(&info);
+    }
+    ctx.touch();
 }

@@ -189,3 +189,48 @@ fn a_finish_whose_commit_fails_leaves_the_source_no_longer_being_listed() -> Tes
     assert_eq!(line.last_sync, None, "no time was saved");
     Ok(())
 }
+
+#[test]
+fn a_listing_says_how_far_it_has_got_of_the_entries_the_source_said_it_has() -> TestResult {
+    let store = Store::open_in_memory()?;
+    let mut listing = store.begin_listing_of(&OWN, &liked(), Some(10))?;
+    let line = |store: &Store| -> Result<Option<sdl_core::Listed>, Box<dyn std::error::Error>> {
+        Ok(store
+            .state(&OWN, NOW)?
+            .sources
+            .lines
+            .first()
+            .ok_or("no line")?
+            .listed)
+    };
+    assert_eq!(
+        line(&store)?,
+        Some(sdl_core::Listed {
+            entries: 0,
+            of: Some(10)
+        })
+    );
+    // Two songs and one entry that could not be read.
+    let mut first = page(&[song("a"), song("b")]);
+    first.unreadable = 1;
+    listing.add_page(&first)?;
+    assert_eq!(
+        line(&store)?,
+        Some(sdl_core::Listed {
+            entries: 3,
+            of: Some(10)
+        })
+    );
+    listing.finish(1_000)?;
+    assert_eq!(line(&store)?, None);
+    // A source that says nothing of its size.
+    let _listing = store.begin_listing(&OWN, &liked())?;
+    assert_eq!(
+        line(&store)?,
+        Some(sdl_core::Listed {
+            entries: 0,
+            of: None
+        })
+    );
+    Ok(())
+}

@@ -44,12 +44,26 @@ pub struct ErrorInfo {
     pub advice: String,
 }
 
+/// What kind of notice it is, so the screen can title it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// Something went wrong.
+    #[default]
+    Problem,
+    /// Spotify's rate limit was reached and the sync stopped (F4).
+    RateLimit,
+    /// Entries a source could not read were left out (F4).
+    Skipped,
+}
+
 /// A notice as the state holds it: the store numbers each one when it is added, so the screen
 /// can say which one it dismisses and never mistakes a newer notice for the one it closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     /// The notice's number: unique for this run of the app, rising with each notice added.
     pub id: u64,
+    /// What kind of notice it is.
+    pub kind: NoticeKind,
     /// What went wrong and what to do.
     pub info: ErrorInfo,
 }

@@ -3,7 +3,6 @@
 
 use tui_scrollbar::{ScrollBar, ScrollLengths};
 
-use crate::LIST_ROWS;
 use crate::field::{Choice, Field};
 use crate::filter::rank;
 use crate::input::Slot;
@@ -25,16 +24,16 @@ pub(crate) fn ticked_count(field: &Field, slot: &Slot) -> usize {
 }
 
 /// Move the highlight by `delta` rows among the listed rows, staying inside them, and scroll so
-/// it stays visible.
-pub(crate) fn step(field: &Field, slot: &mut Slot, delta: isize) {
+/// it stays visible in the `rows` shown.
+pub(crate) fn step(field: &Field, slot: &mut Slot, delta: isize, rows: u16) {
     let last = listed(field, slot).len().saturating_sub(1);
     slot.cursor = slot.cursor.saturating_add_signed(delta).min(last);
-    reveal(slot);
+    reveal(slot, rows);
 }
 
-/// Scroll so the highlight is inside the visible rows.
-pub(crate) fn reveal(slot: &mut Slot) {
-    let rows = usize::from(LIST_ROWS);
+/// Scroll so the highlight is inside the `rows` shown.
+pub(crate) fn reveal(slot: &mut Slot, rows: u16) {
+    let rows = usize::from(rows);
     if slot.cursor < slot.offset {
         slot.offset = slot.cursor;
     } else if slot.cursor >= slot.offset.saturating_add(rows) {
@@ -42,11 +41,11 @@ pub(crate) fn reveal(slot: &mut Slot) {
     }
 }
 
-/// The scrollbar of a list, from its state.
-pub(crate) fn scrollbar(field: &Field, slot: &Slot) -> ScrollBar {
+/// The scrollbar of a list showing `rows` rows, from its state.
+pub(crate) fn scrollbar(field: &Field, slot: &Slot, rows: u16) -> ScrollBar {
     ScrollBar::vertical(ScrollLengths {
         content_len: listed(field, slot).len(),
-        viewport_len: usize::from(LIST_ROWS),
+        viewport_len: usize::from(rows),
     })
     .offset(slot.offset)
 }

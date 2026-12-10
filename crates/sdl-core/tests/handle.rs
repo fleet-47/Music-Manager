@@ -23,6 +23,7 @@ async fn a_state_the_pipeline_publishes_is_the_one_the_screen_then_holds() -> Te
     let published = State {
         notices: vec![Notice {
             id: 1,
+            kind: sdl_core::NoticeKind::Problem,
             info: ErrorInfo {
                 message: "Spotify asks to wait".into(),
                 advice: "Try again in 40 s.".into(),

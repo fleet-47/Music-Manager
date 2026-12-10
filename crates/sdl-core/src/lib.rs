@@ -41,11 +41,12 @@ pub use playlist::Playlist;
 pub use preset::{Preset, Quality};
 pub use scratch::ScratchFolder;
 pub use shown::{
-    ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Notice, PlanSummary, SignInState,
+    ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Notice, NoticeKind, PlanSummary,
+    SignInState,
 };
 pub use song::{SongSource, WantedSong};
 pub use state::{
     DestinationLine, DestinationsCard, DestinationsForm, FINISHED_MINUTES, Finished,
-    InstallOutcome, LibraryCard, LibraryGenres, LibrarySummary, PlanStatus, SongList, SourceCounts,
-    SourceLine, SourcesCard, SourcesForm, State, Tool, ToolsStatus,
+    InstallOutcome, LibraryCard, LibraryGenres, LibrarySummary, Listed, PlanStatus, SongList,
+    SourceCounts, SourceLine, SourcesCard, SourcesForm, State, SyncOutProgress, Tool, ToolsStatus,
 };

@@ -10,7 +10,7 @@ use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::field::{Choice, Field, Kind};
 use crate::rows;
-use crate::{Description, Focus, HitMap, Input, LIST_ROWS, Target};
+use crate::{Description, Focus, HitMap, Input, Target};
 
 /// Rows of the folder browser's list.
 const BROWSER_ROWS: u16 = 10;
@@ -44,22 +44,49 @@ pub struct FormStyle {
     pub error: Style,
 }
 
-/// Width the form asks for, in columns, before the popup clamps it.
+/// Width the form asks for at least, in columns, before the popup clamps it.
 const WIDTH: u16 = 64;
 
-/// The size the form wants: its width (at most `max_width`) and the height of everything it
-/// draws.
+/// The size the form wants: its width (at least [`WIDTH`], or two thirds of `max_width` on a
+/// wide terminal, never more than `max_width`) and the height of everything it draws. The title
+/// is the frame's, not the form's.
 #[must_use]
 pub fn size(description: &Description, input: &Input, max_width: u16) -> Size {
-    let width = WIDTH.min(max_width);
+    let width = WIDTH
+        .max(max_width.saturating_mul(2).saturating_div(3))
+        .min(max_width);
     let height = if input.browser.is_some() {
         BROWSER_ROWS.saturating_add(3)
     } else {
-        1_u16
-            .saturating_add(body_height(description, input, width))
-            .saturating_add(foot_height(description, input, width))
+        body_height(description, input, width).saturating_add(foot_height(
+            description,
+            input,
+            width,
+        ))
     };
     Size::new(width, height)
+}
+
+/// `description` with its tick lists and lists given the rows `area` has to spare beyond what
+/// [`size`] asks for, shared evenly between them; with none to spare it is as it was.
+#[must_use]
+pub fn fit_lists(description: Description, input: &Input, area: Size) -> Description {
+    let lists = description
+        .fields
+        .iter()
+        .filter(|field| matches!(field.kind, Kind::Ticks | Kind::List))
+        .count();
+    let Some(lists) = u16::try_from(lists).ok().filter(|lists| *lists > 0) else {
+        return description;
+    };
+    let wanted = size(&description, input, area.width).height;
+    let each = area
+        .height
+        .saturating_sub(wanted)
+        .checked_div(lists)
+        .unwrap_or(0);
+    let rows = description.list_rows.saturating_add(each);
+    description.list_rows(rows)
 }
 
 /// The notes, wrapped to the width they are drawn at.
@@ -108,7 +135,7 @@ fn body_height(description: &Description, input: &Input, width: u16) -> u16 {
     description
         .fields
         .iter()
-        .map(|field| field_height(field, input, width))
+        .map(|field| field_height(field, input, width, description.list_rows))
         .fold(notes, u16::saturating_add)
 }
 
@@ -128,14 +155,15 @@ fn foot_height(description: &Description, input: &Input, width: u16) -> u16 {
         .saturating_add(1)
 }
 
-/// Rows a field takes at `width`: its label row, its value row, then its message wrapped.
-fn field_height(field: &Field, input: &Input, width: u16) -> u16 {
+/// Rows a field takes at `width`: its label row, its value row, then its message wrapped; a list
+/// shows `list_rows` rows.
+fn field_height(field: &Field, input: &Input, width: u16, list_rows: u16) -> u16 {
     let message = field
         .message
         .as_ref()
         .map_or(0, |text| wrapped_rows(text, width.saturating_sub(2)));
     let body = match field.kind {
-        Kind::Ticks | Kind::List => LIST_ROWS.saturating_add(2),
+        Kind::Ticks | Kind::List => list_rows.saturating_add(2),
         Kind::Dropdown if input.open == Some(field.key) => open_rows(field),
         Kind::Toggle | Kind::Dropdown => 0,
         Kind::Radio => radio_rows(field, width.saturating_sub(2)),
@@ -146,7 +174,8 @@ fn field_height(field: &Field, input: &Input, width: u16) -> u16 {
 
 /// Draw `description` with `input` into `area` of `buf`, and return what was drawn where.
 ///
-/// The title, the summary, what is missing and the buttons are always drawn. When `area` is
+/// The summary, what is missing and the buttons are always drawn; the title is left to the
+/// frame around the form. When `area` is
 /// shorter than [`size`] asks for, the notes and fields between them scroll (`tui-scrollview`,
 /// with a `tui-scrollbar`) so that the focused field is in view.
 #[must_use]
@@ -165,10 +194,8 @@ pub fn render(
         draw_browser(browser, area, buf, style, &mut hits);
         return hits;
     }
-    Line::styled(description.title.as_str(), style.label)
-        .render(Rect::new(area.x, area.y, area.width, 1), buf);
-    let top = area.y.saturating_add(1);
-    let foot_rows = foot_height(description, input, area.width).min(area.height.saturating_sub(1));
+    let top = area.y;
+    let foot_rows = foot_height(description, input, area.width).min(area.height);
     let foot = Rect::new(
         area.x,
         area.bottom().saturating_sub(foot_rows),
@@ -246,7 +273,8 @@ fn draw_body(
         y = y.saturating_add(rows);
     }
     for field in &description.fields {
-        let height = field_height(field, input, area.width).min(bottom.saturating_sub(y));
+        let height = field_height(field, input, area.width, description.list_rows)
+            .min(bottom.saturating_sub(y));
         let whole = Rect::new(area.x, y, area.width, height);
         hits.push(whole, Target::Field(field.key));
         draw_field(field, description, input, whole, buf, style, hits);
@@ -337,7 +365,7 @@ fn draw_field(
             value_row.width,
             area.height.saturating_sub(1),
         );
-        draw_rows(field, input, body, buf, style, hits);
+        draw_rows(field, input, body, buf, style, hits, description.list_rows);
         return;
     }
     match field.kind {
@@ -449,8 +477,12 @@ fn draw_cursor(text: &tui_input::Input, row: Rect, width: usize, focused: bool, 
     }
 }
 
-/// The two buttons on `row`: the primary one reads the description's word, and the one with the
-/// focus is filled.
+/// Columns before the first button, where the focus mark goes, as it does before a field.
+const BUTTON_LEAD: u16 = 2;
+
+/// The two buttons on `row`: the primary one reads the description's word. The one with the
+/// focus has the focus mark before it and is filled; a primary button that cannot be pressed is
+/// never filled, so with the focus it is dim with the mark alone.
 fn draw_buttons(
     description: &Description,
     input: &Input,
@@ -463,7 +495,13 @@ fn draw_buttons(
     let cancel = "[ Cancel ]";
     let primary_width = u16::try_from(Line::raw(primary.as_str()).width()).unwrap_or(u16::MAX);
     let cancel_width = u16::try_from(Line::raw(cancel).width()).unwrap_or(u16::MAX);
-    let first = Rect::new(row.x, row.y, primary_width.min(row.width), 1);
+    let start = row.x.saturating_add(BUTTON_LEAD);
+    let first = Rect::new(
+        start,
+        row.y,
+        primary_width.min(row.right().saturating_sub(start)),
+        1,
+    );
     let second = Rect::new(
         first.right().saturating_add(2),
         row.y,
@@ -472,14 +510,23 @@ fn draw_buttons(
     );
     let focus = input.focus(description);
     let look = |focused: bool, enabled: bool| {
-        if focused {
-            style.button
-        } else if enabled {
-            style.body
-        } else {
+        if !enabled {
             style.secondary
+        } else if focused {
+            style.button
+        } else {
+            style.body
         }
     };
+    let marked = match focus {
+        Focus::Primary => Some(first),
+        Focus::Cancel => Some(second),
+        _ => None,
+    };
+    if let Some(button) = marked {
+        let at = button.x.saturating_sub(BUTTON_LEAD);
+        Span::styled("›", style.emphasis).render(Rect::new(at, row.y, 1, 1), buf);
+    }
     Line::styled(
         primary,
         look(focus == Focus::Primary, description.can_continue),
@@ -515,8 +562,9 @@ fn option_line<'a>(option: &'a Choice, lead: &'a str, style: &FormStyle) -> Line
     Line::from(spans)
 }
 
-/// A tick list or list: the filter box, [`LIST_ROWS`] rows from the scroll position, a
-/// scrollbar when there are more, and the count line.
+/// A tick list or list: the filter box, `shown` rows from the scroll position, a scrollbar when
+/// there are more, and the count line. The highlighted row has the mark `›` before it as well as
+/// its background, so it shows without colour.
 fn draw_rows(
     field: &Field,
     input: &Input,
@@ -524,12 +572,13 @@ fn draw_rows(
     buf: &mut Buffer,
     style: &FormStyle,
     hits: &mut HitMap<Target>,
+    shown: u16,
 ) {
     let slot = input.slot(field.key);
     let ticks = field.kind == Kind::Ticks;
     let filter = Rect::new(area.x, area.y, area.width, 1);
     let typed = slot.filter.value();
-    let shown = if typed.is_empty() {
+    let filter_text = if typed.is_empty() {
         "type to filter"
     } else {
         typed
@@ -537,7 +586,7 @@ fn draw_rows(
     Line::from(vec![
         Span::styled("⌕ ", style.emphasis),
         Span::styled(
-            shown,
+            filter_text,
             if typed.is_empty() {
                 style.secondary
             } else {
@@ -552,7 +601,7 @@ fn draw_rows(
         area.x,
         area.y.saturating_add(1),
         area.width.saturating_sub(1),
-        LIST_ROWS,
+        shown,
     );
     if listed.is_empty() {
         let text = if field.options.is_empty() {
@@ -565,7 +614,7 @@ fn draw_rows(
     for (slot_row, at) in listed
         .iter()
         .skip(slot.offset)
-        .take(usize::from(LIST_ROWS))
+        .take(usize::from(shown))
         .enumerate()
     {
         let Some(option) = field.options.get(*at) else {
@@ -579,13 +628,17 @@ fn draw_rows(
         if row.bottom() > area.bottom() {
             break;
         }
-        if slot.cursor == index {
+        let on = slot.cursor == index;
+        if on {
             buf.set_style(row, style.selected);
         }
-        let lead = match (ticks, slot.ticked.contains(&option.id)) {
-            (true, true) => "[x] ",
-            (true, false) => "[ ] ",
-            (false, _) => "",
+        let lead = match (on, ticks, slot.ticked.contains(&option.id)) {
+            (true, true, true) => "› [x] ",
+            (true, true, false) => "› [ ] ",
+            (false, true, true) => "  [x] ",
+            (false, true, false) => "  [ ] ",
+            (true, false, _) => "› ",
+            (false, false, _) => "  ",
         };
         option_line(option, lead, style).render(row, buf);
         hits.push(
@@ -596,17 +649,17 @@ fn draw_rows(
             },
         );
     }
-    if listed.len() > usize::from(LIST_ROWS) {
+    if listed.len() > usize::from(shown) {
         let bar = Rect::new(
             list.right(),
             list.y,
             1,
-            LIST_ROWS.min(area.height.saturating_sub(1)),
+            shown.min(area.height.saturating_sub(1)),
         );
-        (&rows::scrollbar(field, &slot)).render(bar, buf);
+        (&rows::scrollbar(field, &slot, shown)).render(bar, buf);
         hits.push(bar, Target::Scrollbar(field.key));
     }
-    let count = Rect::new(area.x, list.y.saturating_add(LIST_ROWS), area.width, 1);
+    let count = Rect::new(area.x, list.y.saturating_add(shown), area.width, 1);
     let text = if ticks {
         format!(
             "{} of {} ticked",

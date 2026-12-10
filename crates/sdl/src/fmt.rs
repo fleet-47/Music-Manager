@@ -23,14 +23,25 @@ pub fn bytes(n: u64) -> String {
     format!("{whole}.{tenth} {name}")
 }
 
-/// A day as it reads on a destination's line: `12/11`. Empty when it cannot be told.
+/// Now, in seconds since the Unix epoch.
 #[must_use]
-pub fn day(at: u64) -> String {
-    use chrono::TimeZone as _;
-    i64::try_from(at)
-        .ok()
-        .and_then(|secs| chrono::Local.timestamp_opt(secs, 0).single())
-        .map_or_else(String::new, |when| when.format("%d/%m").to_string())
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// How long ago `at` was at `now`, both in seconds since the Unix epoch, as a line reads it:
+/// `just now`, `5 m ago`, `3 h ago`, `2 d ago`.
+#[must_use]
+pub fn ago(at: u64, now: u64) -> String {
+    let secs = now.saturating_sub(at);
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3_600 => format!("{} m ago", secs / 60),
+        3_600..86_400 => format!("{} h ago", secs / 3_600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
 }
 
 #[cfg(test)]
@@ -47,9 +58,13 @@ mod tests {
     }
 
     #[test]
-    fn a_day_is_day_and_month() {
-        let shown = day(1_795_000_000);
-        assert_eq!(shown.len(), "12/11".len(), "{shown}");
-        assert_eq!(shown.matches('/').count(), 1);
+    fn a_time_ago_is_in_the_largest_whole_unit() {
+        let now: u64 = 1_795_000_000;
+        assert_eq!(ago(now.saturating_sub(30), now), "just now");
+        assert_eq!(ago(now.saturating_sub(300), now), "5 m ago");
+        assert_eq!(ago(now.saturating_sub(10_805), now), "3 h ago");
+        assert_eq!(ago(now.saturating_sub(172_800), now), "2 d ago");
+        // A time after now is now.
+        assert_eq!(ago(now.saturating_add(10), now), "just now");
     }
 }

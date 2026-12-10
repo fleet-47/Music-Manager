@@ -797,3 +797,45 @@ fn a_decided_song_whose_download_failed_keeps_its_decisions_route_when_listed_ag
     );
     Ok(())
 }
+
+#[test]
+fn held_songs_tried_again_are_wanted_with_their_route_and_songs_of_other_libraries_stay_held()
+-> TestResult {
+    let store = Store::open_in_memory()?;
+    let sam = LibraryId::Other("Sam".into());
+    store.set_session(Session::LibrariesFound(vec![OWN, sam.clone()]))?;
+    list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
+    list(&store, &sam, &liked(), &[song("c")])?;
+    store.set_ticks(&OWN, &[liked()])?;
+    store.set_ticks(&sam, &[liked()])?;
+    for claimed in store.claim(Stage::Download, 3)? {
+        if claimed.song.title == "Song b" {
+            store.release(&claimed.id)?;
+        } else {
+            store.settle_download(
+                &claimed.id,
+                &DownloadOutcome::Held {
+                    candidates: vec![candidate("v1")],
+                    reason: "no result matched".into(),
+                },
+                NOW,
+            )?;
+        }
+    }
+    assert_eq!(store.held(&OWN, None)?.len(), 1);
+
+    store.try_held_again(&OWN)?;
+
+    assert_eq!(store.held(&OWN, None)?.len(), 0);
+    assert_eq!(store.held(&sam, None)?.len(), 1);
+    assert_eq!(store.state(&OWN, NOW)?.sources.counts.queued, 2);
+    let again = store.claim(Stage::Download, 3)?;
+    let mut titles: Vec<&str> = again
+        .iter()
+        .map(|claimed| claimed.song.title.as_str())
+        .collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Song a", "Song b"]);
+    assert!(again.iter().all(|claimed| claimed.route == Route::Search));
+    Ok(())
+}

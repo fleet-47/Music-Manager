@@ -8,8 +8,10 @@ use sdl_core::{
 use crate::Test;
 use crate::support::{app_with, draw, row_of, shows};
 
-/// 12 November 2026, 10:00 UTC.
-const SYNCED: u64 = 1_794_477_600;
+/// Two days ago.
+fn synced() -> u64 {
+    sdl::fmt::now().saturating_sub(2 * 86_400 + 60)
+}
 
 fn line(
     kind: DestinationKind,
@@ -48,7 +50,7 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
     };
     let walkman = DestinationLine {
         songs_there: 1_640,
-        last_sync: Some(SYNCED),
+        last_sync: Some(synced()),
         ..line(DestinationKind::Player, "Walkman", false, None)
     };
     let folder = DestinationLine {
@@ -68,8 +70,9 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
         ..State::default()
     };
     let lines = draw(&mut app_with(120, 17, state))?;
-    // The plugged-in player is the chosen destination: its songs, songs there, songs to copy.
-    assert!(shows(&lines, "2,053 songs"), "{lines:#?}");
+    // The plugged-in player is the chosen destination: its songs there of the songs it is sent,
+    // songs to copy.
+    assert!(shows(&lines, "1,792 / 2,053 on SNOWSKY"), "{lines:#?}");
     assert!(shows(&lines, "✓ 1,792"), "{lines:#?}");
     assert!(shows(&lines, "⧗ 261"), "{lines:#?}");
     // A player has a storage meter and its free space.
@@ -81,23 +84,27 @@ fn the_destinations_card_shows_the_chosen_destination_and_a_line_for_each() -> T
             .map(|row| row.chars().skip(75).collect())
             .ok_or_else(|| format!("no row for {name}: {lines:#?}"))
     };
-    let plugged = destinations("SNOWSKY MP3")?;
+    // Each line: the songs it is sent (the bar shows those there), its format as a dim tag,
+    // none for As is.
+    let plugged = destinations("SNOWSKY · MP3")?;
     assert!(
-        plugged.contains("● SNOWSKY MP3") && plugged.contains("1,792"),
+        plugged.contains("● SNOWSKY · MP3") && plugged.contains("2,053"),
         "{plugged}"
     );
     assert!(plugged.contains("⧗ 261"), "songs to copy: {plugged}");
-    let unplugged = destinations("Walkman")?;
+    let unplugged = destinations("○ Walkman")?;
     assert!(
-        unplugged.contains("○ Walkman As is") && unplugged.contains("1,640"),
+        !unplugged.contains("As is") && unplugged.contains("2,053"),
         "{unplugged}"
     );
-    assert!(unplugged.contains("12/11"), "last sync: {unplugged}");
+    assert!(unplugged.contains("2 d ago"), "last sync: {unplugged}");
     let folder = destinations("Music-converted")?;
     assert!(
-        folder.contains("▸ Music-converted M4A") && folder.contains("2,053"),
+        folder.contains("▸ Music-converted") && folder.contains("2,053"),
         "{folder}"
     );
+    // The tag wraps whole under a name that fills the row.
+    assert!(destinations("· M4A").is_ok(), "{lines:#?}");
     Ok(())
 }
 
@@ -143,9 +150,9 @@ fn a_player_is_labelled_from_the_players_in_the_state_and_the_meter_is_drawn_fro
         ..State::default()
     };
     let lines = draw(&mut app_with(140, 20, state))?;
-    assert!(shows(&lines, "● SNOWSKY As is"), "{lines:#?}");
-    assert!(shows(&lines, "○ Walkman (not mounted) As is"), "{lines:#?}");
-    assert!(shows(&lines, "● Image (disk image) As is"), "{lines:#?}");
+    assert!(shows(&lines, "● SNOWSKY "), "{lines:#?}");
+    assert!(shows(&lines, "○ Walkman (not mounted) "), "{lines:#?}");
+    assert!(shows(&lines, "● Image (disk image) "), "{lines:#?}");
     // The chosen player's meter: 48 of 64 GB used, nine of twelve cells filled, 16 GB free.
     let meter = row_of(&lines, "16.0 GB free").and_then(|at| lines.get(at));
     assert!(

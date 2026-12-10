@@ -34,7 +34,7 @@ impl App {
     pub(super) fn scrolled(&self) -> Option<(Extent, usize)> {
         let top = self.popups.last()?;
         let at = match top {
-            Popup::Attention { scroll } | Popup::Help { scroll } => *scroll,
+            Popup::Attention { scroll, .. } | Popup::Help { scroll } => *scroll,
             _ => return None,
         };
         let size = Size::new(self.size.width, self.size.height);
@@ -56,9 +56,35 @@ impl App {
             Scroll::End => max,
         }
         .min(max);
-        if let Some(Popup::Attention { scroll } | Popup::Help { scroll }) = self.popups.last_mut() {
+        if let Some(Popup::Attention { scroll, .. } | Popup::Help { scroll }) =
+            self.popups.last_mut()
+        {
             *scroll = next;
         }
+    }
+
+    /// Put the attention list's keyboard on song `item` (the last when past it), and scroll so
+    /// the whole song shows.
+    pub(super) fn attention_to(&mut self, item: usize) {
+        let Some((extent, first)) = self.scrolled() else {
+            return;
+        };
+        let item = item.min(extent.items.len().saturating_sub(1));
+        let Some((start, len)) = extent.items.get(item).copied() else {
+            return;
+        };
+        let end = start.saturating_add(len);
+        let shown = if start < first {
+            start
+        } else if end > first.saturating_add(extent.viewport) {
+            end.saturating_sub(extent.viewport).min(start)
+        } else {
+            first
+        };
+        if let Some(Popup::Attention { at, .. }) = self.popups.last_mut() {
+            *at = item;
+        }
+        self.scroll(Scroll::To(shown));
     }
 
     /// A scroll key for the popup on top; `true` when it was one.

@@ -23,8 +23,9 @@ fn width(hint: &Hint) -> u16 {
     .unwrap_or(u16::MAX)
 }
 
-/// The hints that fit in `room` columns: when not all do, the last ones that are not essential
-/// go first.
+/// The hints that fit in `room` columns: when not all do, the keys that only move the keyboard
+/// go first, then the last of the general ones, then the last of the chosen card's; the
+/// essential ones stay.
 fn fitting(mut hints: Vec<Hint>, room: u16) -> Vec<Hint> {
     let total = |hints: &[Hint]| {
         hints.iter().enumerate().fold(0_u16, |sum, (at, hint)| {
@@ -33,7 +34,16 @@ fn fitting(mut hints: Vec<Hint>, room: u16) -> Vec<Hint> {
         })
     };
     while total(&hints) > room {
-        let Some(at) = hints.iter().rposition(|hint| !hint.essential) else {
+        let Some(at) = hints
+            .iter()
+            .rposition(|hint| hint.navigation)
+            .or_else(|| {
+                hints
+                    .iter()
+                    .rposition(|hint| !hint.essential && !hint.stage)
+            })
+            .or_else(|| hints.iter().rposition(|hint| !hint.essential))
+        else {
             break;
         };
         hints.remove(at);

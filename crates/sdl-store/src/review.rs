@@ -120,6 +120,23 @@ impl Store {
         self.with(|conn| held_in(conn, &library, source))
     }
 
+    /// Makes every held song of `library` *wanted* again, with the route it had, so the download
+    /// stage searches for it once more (F3).
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn try_held_again(&self, library: &LibraryId) -> Result<(), StoreError> {
+        let library = String::from(library.clone());
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE song SET state = 'wanted', reason = NULL, candidates = NULL
+                 WHERE library = ?1 AND state = 'held'",
+                [&library],
+            )?;
+            Ok(())
+        })
+    }
+
     /// A library's held and failed songs with their reasons, oldest first.
     ///
     /// # Errors

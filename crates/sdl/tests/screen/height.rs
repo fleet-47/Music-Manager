@@ -1,13 +1,11 @@
 //! A tall card uses its height: the list breathes, what is in hand is shown in full, the rate
-//! graph grows, and the keys sit on the last row. A short card loses nothing it showed before.
+//! graph grows. The cards carry no key rows. A short card loses nothing it showed before.
 
 use crate::Test;
 use crate::support::{app_with, busy, draw, row_of, song};
 
-/// Columns of each card at 160 columns, inside the borders.
+/// Columns of the Sources card at 160 columns, inside the borders.
 const SOURCES: (usize, usize) = (1, 59);
-const LIBRARY: (usize, usize) = (63, 97);
-const DESTINATIONS: (usize, usize) = (101, 159);
 
 fn part(row: &str, (from, to): (usize, usize)) -> String {
     row.chars()
@@ -18,26 +16,6 @@ fn part(row: &str, (from, to): (usize, usize)) -> String {
 
 fn rows_of(lines: &[String], card: (usize, usize)) -> Vec<String> {
     lines.iter().map(|row| part(row, card)).collect()
-}
-
-#[test]
-fn at_160_by_50_the_keys_of_each_card_are_on_its_last_inner_row() -> Test {
-    let lines = draw(&mut app_with(160, 50, busy()))?;
-    // Row 49 is the footer and row 48 the cards' bottom border.
-    assert!(lines[48].starts_with('┗'), "{lines:#?}");
-    assert!(
-        part(&lines[47], SOURCES).starts_with("s pause"),
-        "{lines:#?}"
-    );
-    assert!(
-        part(&lines[47], LIBRARY).starts_with("library"),
-        "{lines:#?}"
-    );
-    assert!(
-        part(&lines[47], DESTINATIONS).starts_with("stop"),
-        "{lines:#?}"
-    );
-    Ok(())
 }
 
 #[test]
@@ -95,16 +73,16 @@ fn a_tall_card_spaces_its_list_and_draws_a_taller_rate_graph() -> Test {
 #[test]
 fn at_80_by_24_the_songs_in_hand_are_summed_up_on_one_row_and_nothing_is_lost() -> Test {
     let lines = draw(&mut app_with(80, 24, busy()))?;
-    // Sources keeps its total, states, bar and keys, and the row under the bar names the first
-    // song in hand, how many more there are, and the rate.
-    assert!(lines[1].contains("2,214 songs"), "{lines:#?}");
+    // Sources keeps its headline, states and bar, the row under the bar names the first song in
+    // hand, how many more there are, and the rate, and the row the keys had shows a line.
+    assert!(lines[1].contains("2,053 / 2,214 in library"), "{lines:#?}");
     assert!(lines[2].contains("⧗ 15 queued"), "{lines:#?}");
     assert!(lines[3].contains('█'), "{lines:#?}");
     assert!(
         lines[4].contains("♪ Judy Is a Punk · Ramones +3 more") && lines[4].contains("/min"),
         "{lines:#?}"
     );
-    assert!(lines[5].contains("s pause"), "{lines:#?}");
+    assert!(lines[5].contains("♥ Liked Songs"), "{lines:#?}");
     // The other cards are as they were.
     assert!(
         row_of(&lines, "♪ Psycho Killer · Talking Heads").is_some(),

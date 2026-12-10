@@ -33,18 +33,28 @@ report it; do not substitute another crate or hand-write the capability.
   **Destinations**, with `━▶` between. They fill the terminal: widths 5 : 3 : 5, full height
   above the footer. No fixed card size; no line is ever cut off: text wraps, and a card short of
   rows drops whole parts.
-- **Every card shows**, in order: (1) its name in the border, and a mark on the border's right
-  (Sources `⚑ N` while songs are held; Library `⠹ genres` while the genre stage has a song in
-  hand; Destinations `● <name>` for a plugged-in player and `⧗ N genres` while N songs wait for a
-  genre); (2) a large song total with the count in each state beside it, glyph and number;
-  (3) one bar split by state, the rest unfilled; (4) what is in hand now (the songs downloading,
-  or `Listing <source>`), with the rate (`17/min`) and time left (`◷ 3 m`) on the right;
-  (5) a rate graph of the last minutes; (6) one line per source or destination: kind glyph, name,
-  total, small bar, trailing mark; (7) on the last row, what the keys do here. A card short of
-  rows drops 5, then 6, then 4; parts 1 to 3 always show. When not all lines fit, the list's last
-  row says `… N more`.
+- **Every card shows**, in order: (1) its name in the border, and marks on the border's right,
+  dropped from the last when they do not fit (Sources `⠹ N downloading`, `⠹ listing` or
+  `‖ paused · s resume`, and `⚑ N` while songs are held; Library `⠹ reading library`,
+  `⚠ folder not found`, or a still `♪ genres` with its rate while the genre stage has a song in
+  hand; Destinations `⏏ ejecting <name>…`, `⠹ copying`, or `● <name>` for a plugged-in player);
+  (2) a headline: the done count large, then `/ <total> in library` (Sources), `/ <total> have
+  genres` (Library) or `/ <total> on <destination>` (Destinations), beside the digits or on the
+  row under them, and under it the count in each state, glyph and number, zero counts dim;
+  (3) one bar split by state, the rest unfilled; (4) what is in hand now (the songs downloading;
+  `Listing <source> · N of M`, or `· N so far` when the total is not known; during a sync out
+  `Copying to <name> · N of M · <format>` and the songs in hand), with the rate (`17/min`) and
+  time left (`◷ 3 m`) on the right while the stage runs;
+  (5) a rate graph of the last 30 minutes across the card's width, captioned `peak N/min · 30
+  min`, dim when idle; (6) one line per source or destination: kind glyph, name, total, small
+  bar, trailing mark, and when it was last synced (`just now`, `5 m ago`, `3 h ago`, `2 d ago`).
+  No card has a row of keys: the footer carries them. A card short of rows drops 5, then 6, then
+  4; parts 1 to 3 always show. When not all lines fit, the list's last row says `… N more`; with
+  room for one line, the line the keyboard is on is shown alone. An empty card says what to do
+  (`⏎ sign in and pick lists · p paste a link`; `Songs land here as they download`; `Plug in a
+  player, or ⏎ to choose a folder`).
 - **The chosen card speaks**: every card shows glyph and number (`✓ 2,053`); the chosen card adds
-  the word (`✓ 2,053 downloaded`), wrapped when narrow, and the key before each action.
+  the word (`✓ 2,053 downloaded`), wrapped when narrow.
 - **Sources card**: total = songs the ticked sources name. States `✓` downloaded, `⚑` held, `✗`
   failed, `⧗` queued. Lines: Liked Songs `♥`, each ticked Spotify playlist `≣`, each saved link
   playlist `▶`, single links `↗ Links`, a player imported from `⇤`. Trailing mark: `⚑ N` when it
@@ -53,21 +63,23 @@ report it; do not substitute another crate or hand-write the capability.
   has its genre, `⧗` waiting, `∅` asked and none found. No lines.
 - **Destinations card**: the total and bar are the chosen destination's: songs its selection
   names, `✓` there, `⧗` to copy; for a player, a storage meter (`▰▱`) and its free space. Lines:
-  each player (`●` plugged in, `○` not) and folder (`▸`) with its format, songs there, small bar,
-  and `⧗ N` to copy or its last sync's date. The chosen destination is the line the keyboard is
+  each player (`●` plugged in, `○` not) and folder (`▸`) with its format as a dim `· MP3` tag
+  (none for As is), the songs it is sent, a small bar of those there, and `⧗ N` to copy, a
+  spinner while it is copied to, or when it was last synced. The chosen destination is the line the keyboard is
   on; at start the plugged-in player, else the one last synced.
 - **Card state**, by its border: the chosen card is filled (`surface0`), heavy, with `›` before
-  its name. Colour: `yellow` when it waits for the owner (Sources with held or failed songs;
-  double when not chosen), `blue` while its stage runs, else `lavender` when chosen, `surface2`
+  its name. Colour: `yellow` when it waits for the owner (Sources with held songs; Library whose folder was not
+  found; double when not chosen), `blue` while its stage runs, else `lavender` when chosen, `surface2`
   when not.
 - **The bar** is a small widget of our own: parts (a count and a colour) and a total; every
   non-zero part gets at least one cell; the rest share by size.
-- **The large total** is drawn with a digit widget of our own (the shapes of a rounded bold typeface, built from sextant and smooth-wedge block characters so curves and diagonals have smooth edges; ruled 2026-12-08, Rex draws these characters) when the card's inner height is 16 rows or more,
-  else bold text.
+- **The large total** is drawn with a digit widget of our own (the shapes of a rounded bold typeface, built from sextant and smooth-wedge block characters so curves and diagonals have smooth edges; ruled 2026-12-08, Rex draws these characters) when the card's inner height is 16 rows or more and the digits fit its width,
+  else the headline is text with the number bold. The bar is two rows high under large digits.
 - **Rate and time left** come from the state: the store notes the time of every settle, and the
   state carries, per card, the songs its stage finished in each of the last 30 minutes. Songs
   finished in the last five minutes give the rate; songs still to do divided by it give the time
-  left; the graph is those counts (`Sparkline`). Only a song a stage settled counts: files found
+  left; under five songs in five minutes the rate reads `<1/min`; no time left is shown while the
+  stage is paused or idle; the graph is those counts (`Sparkline`). Only a song a stage settled counts: files found
   at start, a plan's scan and the one-time import never do. The screen keeps no history. Not shown
   before anything has finished.
 - **Keys**: Left, Right, Tab, Shift+Tab choose a card; Up, Down choose a line. Enter opens the
@@ -75,8 +87,11 @@ report it; do not substitute another crate or hand-write the capability.
   pastes links (F5). `r` Review (F8), for the chosen source line when one is chosen. `l` library
   chooser (F12). `g` ask for genres again (F6). `s` stops or resumes the chosen card's stage
   (F11). `a` attention list. `e` asks to eject the chosen plugged-in player (F10). `i` installs
-  missing tools (F13). `?` help. `q`, Ctrl-C quit.
-- **Footer**: the keys valid now. Help lists every key, mouse action and glyph.
+  missing tools (F13). `u` syncs the sources ticked before again: through the sign-in, without
+  the form unless the browser is needed. `?` help. `q`, Ctrl-C quit.
+- **Footer**: the keys valid now, Enter named by what it does here (`Enter sync`, `choose`,
+  `send`); each popup has its own. Short of width it drops the movement keys first, then the
+  general keys, then the chosen card's own. Help lists every key, mouse action and glyph.
 - **Popups** (centred, `tui-popup`; a popup keeps its position while open; long content scrolls
   with `tui-scrollview`, `tui-scrollbar`): forms, the paste box, the library chooser, Review, the
   attention list, confirmations, notices, help.
@@ -88,18 +103,22 @@ report it; do not substitute another crate or hand-write the capability.
   click or paste, giving a reaction (continue, cancel, changed, nothing). Fields: *text*
   (`tui-input`, paste, a message under it when the value is not acceptable); *dropdown*; *radio
   group*; *tick list* (filter box ranked with `nucleo-matcher`, Space ticks, `5 of 34 ticked`,
-  fixed height); *toggle*; *folder* (text plus Browse, `ratatui-explorer`). Buttons `Continue`
-  (`Start` on the last step) and `Cancel`; the focused button is filled (`base` on `lavender`),
-  as in every popup. Summary and messages wrap. Tab and Shift+Tab move between fields, Up and
+  at least six rows, more when the terminal has room); *toggle*; *folder* (text plus Browse, `ratatui-explorer`). Buttons `Continue`
+  (`Start` on the last step) and `Cancel`; the focused button has `›` before it and is filled (`base` on
+  `lavender`) when it can be pressed, as in every popup. The form's title is in its frame only;
+  the highlighted row of a list has a `›` lead. A form is 64 columns or two thirds of the
+  terminal wide, whichever is more. Summary and messages wrap. Tab and Shift+Tab move between fields, Up and
   Down inside one, Enter continues, Esc clears a non-empty filter and otherwise cancels.
 - **Mouse** (`crossterm` capture): a click chooses or activates what is under it; the wheel
   scrolls the list under it. Each drawn element records its `Rect`. Every mouse action has a key.
 - **Motion** (`tachyonfx`): popups fade (150 ms at most); a card flashes once when its stage
   finishes what it was asked. Input is never delayed. Config `animations = false` turns it off.
 - **Attention list** (`a`): the chosen library's held (yellow) and failed (red) songs: title,
-  artist and a reason that wraps.
+  artist and a reason that wraps. Up and Down move a `›`; Enter on a held song opens Review on
+  it; a failed song says it is tried again at the next sync. `⠹ Loading` until its songs arrive.
 - **Notices**: an error, a problem or a rate limit is a popup saying what went wrong and what to
-  do, in plain words, never a raw library error alone. The oldest notice in the state is shown;
+  do, in plain words, never a raw library error alone, titled by its kind (`Spotify rate limit`, `Some entries
+  skipped`, `Problem`) with `· 1 of N` when more wait. The oldest notice in the state is shown;
   closing it dismisses it.
 - **Confirmations**: before quitting while a sync out, an eject or a tools install runs, and
   before an eject (F10). Two buttons; Left, Right, Tab move; Enter presses; `y`, `n` answer; the
@@ -120,10 +139,11 @@ report it; do not substitute another crate or hand-write the capability.
 - The screen is drawn only after something changed: a key, mouse or paste event, a new state, or
   an animation frame. All queued changes are applied before one draw.
 - Timers exist only while needed: about 30 frames a second while an effect plays; 100 ms while
-  downloads, a listing or a sync out runs or a form is busy; once a second while the eject
+  downloads, a listing, a sync out, a tools install or the start-up reading of the
+  library runs, a form is busy, or the attention list is loading; once a second while the eject
   question is the top popup. Otherwise the loop waits on input and the state alone. One pure
   function decides the next wake and is unit-tested (idle → none).
-- The genre stage starts no timer: its mark changes when a new state arrives, once per song.
+- The genre stage starts no timer: its mark is a still `♪ genres` with its rate.
 - **Not:** no polling tick, no redraw while idle.
 
 ## F3. Intake: one way into the library
@@ -139,16 +159,28 @@ report it; do not substitute another crate or hand-write the capability.
   that would repeat for every song (a missing tool) stops the stage with an error instead.
 - **Never replaced**: landing fails rather than replace a file; when the place was taken
   meanwhile the outcome is *landed* with the file that is there.
-- **Match** (`sdl-youtube`): `innertube-rs` 0.12 `Innertube::search_music(query,
-  Some(MusicSearchFilter::Songs))`, one client for the stage's life. Query the ISRC first; if
+- **Match** (`sdl-youtube`): `innertube-rs` 0.12, the request `Innertube::search_music(query,
+  Some(MusicSearchFilter::Songs))` sends, read through the crate's parser so that an artist whose
+  name carries no link is still read from the result's credit line (`search_music` itself drops
+  such names; ruled 2026-12-10). One client for the stage's life. Query the ISRC first; if
   nothing passes, `<first artist> <title>`. Among the first 5 songs a candidate *passes* when its
   duration is within 3 s, its title matches and an artist matches. Text is compared lower-cased,
   without punctuation or bracketed parts naming a feature or version (`feat`, `ft`, `with`,
   `remaster`, `version`, `edit`); titles match at `strsim::jaro_winkler` ≥ 0.9 or when the shorter
-  is a whole-word prefix of the longer; artists only at ≥ 0.9; empty text matches nothing. Score
+  is a whole-word prefix of the longer; empty text matches nothing. **Artists** (ruled
+  2026-12-10, after 8 of 23 held songs probed were the exact recording under another credit):
+  names are compared with accents folded and a leading "The" dropped, at ≥ 0.9; the wanted
+  artists joined as one credit line may match a result's single artist name, and the other way
+  round; and an artist the wanted song names may match a name in the bracketed `feat`/`ft`/`with`
+  part of the result's title. The duration gate stays at 3 s (a wider one is weighed after these
+  have been lived with). Score
   = title similarity + best artist similarity + 0.5 when albums match; the best passing one wins.
 - **Held, never guessed**: no passing candidate → *held* with up to 5 candidates (video ID, title,
-  artists, album, duration) and the reason. A search that fails is *failed*.
+  artists, album, duration; the text query's results first, then the ISRC query's, each video
+  once) and the reason. A search that fails is *failed*.
+- **A held song is tried again** (ruled 2026-12-10): when a sources sync starts, every held song
+  of the library that has no decision is searched again once, through the download stage like
+  any song; one that still has no passing candidate is held again with the new candidates.
 - A `music.youtube.com` link item is its own source and is fetched directly; every other link
   item, plain YouTube included, is matched.
 - **Fetch** (`sdl-youtube`): one call takes a link and whether to keep the audio as Opus or as
@@ -283,15 +315,19 @@ report it; do not substitute another crate or hand-write the capability.
 
 ## F8. Review
 - A held song stays in the store until decided. A song is identified by its Spotify track ID; a
-  YouTube or YouTube Music item by its video ID; any other link item by its item URL. A held
-  song, and one marked "never", is never searched again.
+  YouTube or YouTube Music item by its video ID; any other link item by its item URL. A song
+  marked "never" is never searched again; a held song is searched again when a sources sync
+  starts (F3).
 - `r` opens Review: a filterable list of the chosen library's held songs (the chosen source's
   when a source line is chosen), each with its source's glyph → Enter shows what was wanted and a
   radio group: each candidate (title · artists · album · duration, differing parts `yellow`),
   **Use the link's own audio** (link songs only), **Paste a link**, **Leave for later**, **Never
   download**. `o` opens the focused candidate in the browser. → `Apply N chosen`: a song given a
   candidate, its own audio or a pasted link is wanted again with that route; a "never" song
-  leaves the store and its keys are remembered for that library.
+  leaves the store and its keys are remembered for that library. In a song's detail `1` to `9`
+  pick that candidate, `l` leaves it for later, `n` is never, and the next held song opens. Esc
+  in the list with choices made asks `Apply N choices?` (Apply, Discard). `⠹ Loading` until the
+  songs arrive.
 - Review has no run of its own: chosen songs show in Sources as queued.
 - **Not:** no automatic pick, no audio preview, no tag editing, no re-search button.
 
@@ -339,7 +375,9 @@ report it; do not substitute another crate or hand-write the capability.
   the two will be merged there. Choices are remembered per destination, at Start: showing a
   destination and its choices only asks for a plan and saves nothing. Summary `N files, about X
   GB to copy · M already there · Y GB free on <device>`, and `· K not found in the library` when
-  files are missing; Start is unavailable when it does not
+  files are missing, and `· N songs have no genre yet and will be copied without one`; with no
+  destination chosen the form says `Choose a destination`; opened on a line, its focus is on
+  Start, and Start moves the keyboard to that destination's line; Start is unavailable when it does not
   fit or is refused. Choosing a not-mounted player and continuing mounts it; a failed mount shows
   `diskutil`'s words.
 - **What a destination holds is recorded** in the store, with the time, so its line has numbers
@@ -369,7 +407,8 @@ report it; do not substitute another crate or hand-write the capability.
 - **Eject**: after a completed sync to a player the state offers it for eject and the screen
   asks; `e` asks for the chosen plugged-in player. "Eject <device>?" counts down from 30 seconds
   and ejects at zero; Eject answers at once; Keep mounted cancels; either answer, or the player
-  going, ends the offer. The countdown restarts when the question returns to the top.
+  going, ends the offer. The countdown restarts when the question returns to the top. When
+  songs imported from the player are not in the library yet, the question says how many.
 - Clean-up and eject act only when the volume at the mount point is still that player.
 - **Not:** no two-way merge, never deletes a song, removes nothing from a player but the items
   above, formats nothing, no folder per playlist, no rclone, no DiskArbitration, no clean-up or

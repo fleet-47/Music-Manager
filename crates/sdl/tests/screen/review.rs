@@ -101,6 +101,7 @@ fn review_lists_held_songs_shows_choices_and_sends_what_was_chosen() -> Test {
                 counts: sdl_core::SourceCounts::default(),
                 last_sync: None,
                 being_listed: false,
+                listed: None,
             }]
             .into(),
             ..SourcesCard::default()
@@ -171,5 +172,88 @@ fn review_lists_held_songs_shows_choices_and_sends_what_was_chosen() -> Test {
             ReviewChoice::Candidate(candidate("v2", "Wanted Song (Live)", 290)),
         )]))]
     );
+    Ok(())
+}
+
+fn three() -> State {
+    let song = |id: &str, title: &str| {
+        held(
+            id,
+            wanted(
+                title,
+                "Artist",
+                SongSource::Spotify {
+                    track_id: id.to_owned(),
+                },
+            ),
+            SourceKind::SpotifyPlaylist,
+        )
+    };
+    review(vec![
+        song("a", "First"),
+        song("b", "Second"),
+        song("c", "Third"),
+    ])
+}
+
+#[test]
+fn in_a_songs_detail_one_key_picks_and_moves_to_the_next_held_song() -> Test {
+    let mut app = app_with(120, 40, State::default());
+    let _ = press(&mut app, KeyCode::Char('r'));
+    let _ = app.update(Msg::State(Box::new(three())), Instant::now());
+    // Enter on the first song, then `2` picks its second candidate and shows the next song.
+    let _ = press(&mut app, KeyCode::Enter);
+    assert_eq!(press(&mut app, KeyCode::Char('2')), Vec::new());
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Wanted: Second"), "{lines:#?}");
+    // `n` never, then `l` later on the last song goes back to the list.
+    let _ = press(&mut app, KeyCode::Char('n'));
+    assert!(shows(&draw(&mut app)?, "Wanted: Third"));
+    let _ = press(&mut app, KeyCode::Char('l'));
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Apply 2 chosen"), "{lines:#?}");
+    assert!(shows(&lines, "→ Wanted Song (Live)"), "{lines:#?}");
+    assert!(shows(&lines, "→ never"), "{lines:#?}");
+    Ok(())
+}
+
+#[test]
+fn esc_with_choices_made_asks_whether_to_apply_them() -> Test {
+    let start = || -> Result<sdl::app::App, Box<dyn std::error::Error>> {
+        let mut app = app_with(120, 40, State::default());
+        let _ = press(&mut app, KeyCode::Char('r'));
+        let _ = app.update(Msg::State(Box::new(three())), Instant::now());
+        let _ = press(&mut app, KeyCode::Enter);
+        let _ = press(&mut app, KeyCode::Char('1'));
+        let _ = press(&mut app, KeyCode::Esc);
+        // Back in the list: Esc asks, with Apply focused.
+        assert_eq!(press(&mut app, KeyCode::Esc), Vec::new());
+        Ok(app)
+    };
+    let mut app = start()?;
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Apply 1 choice?"), "{lines:#?}");
+    assert!(
+        shows(&lines, "[y] Apply") && shows(&lines, "[n] Discard"),
+        "{lines:#?}"
+    );
+    // Enter applies.
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        vec![Cmd::Send(Command::ApplyReview(vec![(
+            SongId("a".to_owned()),
+            ReviewChoice::Candidate(candidate("v1", "Wanted Song", 214)),
+        )]))]
+    );
+    // `n` discards.
+    let mut app = start()?;
+    assert_eq!(
+        press(&mut app, KeyCode::Char('n')),
+        vec![Cmd::Send(Command::CloseReview)]
+    );
+    // Esc goes back to the list with nothing lost.
+    let mut app = start()?;
+    assert_eq!(press(&mut app, KeyCode::Esc), Vec::new());
+    assert!(shows(&draw(&mut app)?, "Apply 1 chosen"));
     Ok(())
 }

@@ -16,6 +16,7 @@ fn source(name: &str) -> SourceLine {
         },
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 
@@ -66,16 +67,16 @@ fn a_short_card_drops_whole_parts_says_how_many_lines_are_hidden_and_wraps_long_
     let hidden = 12 - shown;
     assert!(shows(&lines, &format!("… {hidden} more")), "{lines:#?}");
 
-    // Stacked, with 7 rows in the Sources card: its border, total, states, bar and keys leave one
-    // row. The lines are dropped whole, what is in hand stays.
+    // Stacked, with 7 rows in the Sources card: its border, headline, states, bar and what is
+    // in hand leave one row, which shows one line alone with no row counting the rest.
     let lines = draw(&mut app_with(80, 23, state(&names, vec![song()])))?;
     assert!(shows(&lines, "♪ Judy Is a Punk"), "{lines:#?}");
     assert!(
-        !shows(&lines, "List 01") && !shows(&lines, "more"),
+        shows(&lines, "List 01") && !shows(&lines, "List 02") && !shows(&lines, "more"),
         "{lines:#?}"
     );
     assert!(
-        shows(&lines, "0 songs") && shows(&lines, "✓ 0 downloaded"),
+        shows(&lines, "0 / 0 in library") && shows(&lines, "✓ 0 downloaded"),
         "{lines:#?}"
     );
     assert!(shows(&lines, "░░░░"), "{lines:#?}");

@@ -45,10 +45,29 @@ fn the_rate_the_time_left_and_the_graph_are_drawn_from_the_finished_counts() -> 
     for (slot, songs) in minutes[25..].iter_mut().zip([10, 20, 15, 25, 15]) {
         *slot = songs;
     }
-    let mut app = app_with(120, 18, state(100, 51, &minutes));
+    // Idle (nothing in hand, so nothing downloads): the rate, no time left.
+    let lines = draw(&mut app_with(120, 18, state(100, 51, &minutes)))?;
+    assert!(shows(&lines, "17/min") && !shows(&lines, "◷"), "{lines:#?}");
+    let mut downloading = state(100, 51, &minutes);
+    downloading.sources.in_hand = vec![crate::support::song("Song", "Artist")];
+    let mut app = app_with(120, 18, downloading.clone());
     let lines = draw(&mut app)?;
     assert!(shows(&lines, "17/min"), "{lines:#?}");
     assert!(shows(&lines, "◷ 3 m"), "{lines:#?}");
+    // Paused: no time left either.
+    let mut paused = downloading.clone();
+    paused.sources.downloads_paused = true;
+    assert!(!shows(&draw(&mut app_with(120, 18, paused))?, "◷"));
+    // Fewer than five songs in five minutes is under one a minute, and the time left is worked
+    // out at that pace: 51 songs at 3 in 5 minutes is 85 minutes.
+    let mut slow = downloading;
+    let mut few = vec![0_u32; 30];
+    few[29] = 3;
+    slow.sources.finished = Finished {
+        per_minute: few.into(),
+    };
+    let slow = draw(&mut app_with(120, 18, slow))?;
+    assert!(shows(&slow, "<1/min ◷ 1 h 25 m"), "{slow:#?}");
     // The graph is the row under the rate: the tall minute is drawn, and the latest minute is
     // at the right.
     let graph = row_of(&lines, "17/min").and_then(|at| lines.get(at + 1));

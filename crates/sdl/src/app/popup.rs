@@ -10,6 +10,10 @@ use sdl_form::Input;
 /// The Sources form: its input, and whether the state has shown the form yet.
 #[derive(Debug, Default)]
 pub struct SourcesPopup {
+    /// Opened by `u` to sync the sources ticked before: once signed in with the lists there, it
+    /// starts the sync and closes without being filled in. Asking for the browser makes it an
+    /// ordinary form.
+    pub quick: bool,
     /// What was typed and ticked.
     pub input: Input,
     /// Whether the state has held the form since it was opened; once it has, the form closing in
@@ -127,13 +131,22 @@ pub enum Popup {
     Library(Input),
     /// The Destinations form (F10).
     Destinations(DestinationsPopup),
-    /// The attention list (F1); `scroll` is the first line shown.
+    /// The attention list (F1); `scroll` is the first line shown, `at` the song the keyboard is
+    /// on.
     Attention {
         /// First line shown.
         scroll: usize,
+        /// The song the keyboard is on.
+        at: usize,
     },
     /// The eject question (F10).
     Eject(EjectPopup),
+    /// The question Esc asks in Review with choices made: apply them, or discard them; whether
+    /// its Apply button has the focus. Review waits under it.
+    ApplyChoices {
+        /// Whether Apply has the focus; the question starts on it, which loses nothing.
+        yes: bool,
+    },
     /// The question before quitting while something runs; whether its Quit button has the
     /// focus.
     Quit {

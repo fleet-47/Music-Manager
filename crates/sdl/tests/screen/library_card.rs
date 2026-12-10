@@ -23,6 +23,7 @@ fn the_library_card_is_named_after_the_chosen_library_and_shows_its_songs_and_ge
             },
             in_hand: None,
             finished: sdl_core::Finished::default(),
+            reading: false,
         },
         ..State::default()
     };
@@ -36,7 +37,7 @@ fn the_library_card_is_named_after_the_chosen_library_and_shows_its_songs_and_ge
         "{states}"
     );
     assert!(!states.contains("1,958 has"), "{states}");
-    let total = lines.iter().any(|line| line.contains("2,053 songs"));
+    let total = lines.iter().any(|line| line.contains("1,958 / 2,053 have"));
     assert!(total, "{lines:#?}");
     Ok(())
 }

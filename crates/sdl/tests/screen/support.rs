@@ -107,9 +107,8 @@ pub fn song(title: &str, artist: &str) -> sdl_core::WantedSong {
 /// two destinations, four songs downloading and one getting its genre, and a rate.
 pub fn busy() -> State {
     use sdl_core::{
-        Destination, DestinationId, DestinationKind, DestinationLine, DestinationsCard, Finished,
-        LibraryCard, LibraryGenres, LibraryId, LibrarySummary, SourceCounts, SourceId, SourceKind,
-        SourceLine, SourcesCard,
+        Finished, LibraryCard, LibraryGenres, LibraryId, LibrarySummary, SourceCounts, SourceId,
+        SourceKind, SourceLine, SourcesCard,
     };
     let source = |kind, name: &str, downloaded, held, failed, queued| SourceLine {
         id: SourceId(name.to_owned()),
@@ -123,22 +122,7 @@ pub fn busy() -> State {
         },
         last_sync: None,
         being_listed: false,
-    };
-    let destination = |kind, name: &str, plugged_in, there| DestinationLine {
-        destination: Destination {
-            id: DestinationId(name.to_owned()),
-            kind,
-            name: name.to_owned(),
-        },
-        plugged_in,
-        choice: sdl_core::DestinationChoice::default(),
-        other_library: None,
-        songs_in_selection: 2_053,
-        songs_there: there,
-        free_bytes: Some(22_800_000_000),
-        size_bytes: Some(64_000_000_000),
-        last_sync: None,
-        last_scan: None,
+        listed: None,
     };
     let minutes: Vec<u32> = (0..30_u32)
         .map(|at| {
@@ -193,17 +177,46 @@ pub fn busy() -> State {
             finished: Finished {
                 per_minute: minutes.into(),
             },
+            reading: false,
         },
-        destinations: DestinationsCard {
-            lines: vec![
-                destination(DestinationKind::Player, "SNOWSKY", true, 1_792),
-                destination(DestinationKind::Folder, "Music-converted", false, 2_053),
-            ]
-            .into(),
-            waiting_for_genre: 240,
-            sync_out_running: false,
-            finished: Finished::default(),
-        },
+        destinations: busy_destinations(),
         ..State::default()
     }
+}
+
+/// The two destinations of [`busy`]: a plugged-in player and a folder.
+fn busy_destinations() -> sdl_core::DestinationsCard {
+    use sdl_core::{Destination, DestinationId, DestinationKind, DestinationLine, Finished};
+    let destination = |kind, name: &str, plugged_in, there| DestinationLine {
+        destination: Destination {
+            id: DestinationId(name.to_owned()),
+            kind,
+            name: name.to_owned(),
+        },
+        plugged_in,
+        choice: sdl_core::DestinationChoice::default(),
+        other_library: None,
+        songs_in_selection: 2_053,
+        songs_there: there,
+        free_bytes: Some(22_800_000_000),
+        size_bytes: Some(64_000_000_000),
+        last_sync: None,
+        last_scan: None,
+    };
+    sdl_core::DestinationsCard {
+        lines: vec![
+            destination(DestinationKind::Player, "SNOWSKY", true, 1_792),
+            destination(DestinationKind::Folder, "Music-converted", false, 2_053),
+        ]
+        .into(),
+        waiting_for_genre: 240,
+        sync_out_running: false,
+        sync_out: None,
+        finished: Finished::default(),
+    }
+}
+
+/// Whether `text` is one frame of the spinner (braille).
+pub fn is_spinner(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
 }

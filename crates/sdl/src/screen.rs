@@ -18,7 +18,7 @@ use ratatui::layout::Size;
 use sdl_core::{Command, ScreenHandle};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::app::{App, Cmd, Msg};
+use crate::app::{App, Card, Cmd, MainTarget, Msg};
 use crate::effects::{Effects, Scene};
 use crate::theme::Theme;
 use crate::view;
@@ -97,6 +97,7 @@ async fn event_loop(
             };
             terminal.draw(|frame| {
                 let top = view::draw(frame, &mut app, theme);
+                let ended = ended_cards(&mut app);
                 if app.animations
                     && let Some(base) = theme.base()
                 {
@@ -106,7 +107,7 @@ async fn event_loop(
                             .len()
                             .saturating_add(usize::from(app.notice().is_some())),
                         top,
-                        ended: Vec::new(),
+                        ended,
                     };
                     effects.begin(&scene, base);
                 }
@@ -153,6 +154,20 @@ async fn event_loop(
             return Ok(());
         }
     }
+}
+
+/// The cards whose stage just stopped running, each with its place among the cards and the
+/// rectangle the frame drew it in, for the effect that flashes it.
+fn ended_cards(app: &mut App) -> Vec<(usize, ratatui::layout::Rect)> {
+    let cards = [Card::Sources, Card::Library, Card::Destinations];
+    app.take_ended()
+        .into_iter()
+        .filter_map(|card| {
+            let at = cards.iter().position(|each| *each == card)?;
+            let area = app.hits.main.area_of(&MainTarget::Card(card))?;
+            Some((at, area))
+        })
+        .collect()
 }
 
 fn from_terminal(event: TermEvent) -> Option<Msg> {

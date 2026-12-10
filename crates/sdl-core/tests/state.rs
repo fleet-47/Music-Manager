@@ -34,6 +34,7 @@ fn liked_line(counts: SourceCounts) -> SourceLine {
         counts,
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 

@@ -115,8 +115,11 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
         arrive(&mut app, working),
         show(snowsky.clone(), Some(Format::Mp3))
     );
-    // The dropdown lists mounted players with their free space, players not mounted, remembered
-    // folders and a new folder.
+    // The form opens on Start; Tab twice comes round to the destination. The dropdown lists
+    // mounted players with their free space, players not mounted, remembered folders and a new
+    // folder.
+    let _ = press(&mut app, KeyCode::Tab);
+    let _ = press(&mut app, KeyCode::Tab);
     let _ = press(&mut app, KeyCode::Enter);
     let lines = draw(&mut app)?;
     for text in [
@@ -159,11 +162,10 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
     assert!(
         shows(
             &lines,
-            "261 files, about 1.2 GB to copy · 1,792 already there · 22.8 GB"
+            "261 files, about 1.2 GB to copy · 1,792 already there · 22.8 GB free"
         ),
         "{lines:#?}"
     );
-    assert!(shows(&lines, "free on SNOWSKY"), "{lines:#?}");
     assert_eq!(
         press(&mut app, KeyCode::Enter),
         vec![Cmd::Send(Command::StartSyncOut)]
@@ -184,8 +186,7 @@ fn the_destinations_form_is_described_from_the_state_and_sends_what_is_on_show()
         if let Some(refusal) = refusal {
             assert!(shows(&lines, refusal), "{lines:#?}");
         }
-        let _ = press(&mut app, KeyCode::Tab);
-        let _ = press(&mut app, KeyCode::Tab);
+        // The form opened on Start, which does nothing.
         assert_eq!(press(&mut app, KeyCode::Enter), Vec::new());
         // Closing the form sends close.
         assert_eq!(
@@ -259,5 +260,41 @@ fn the_summary_counts_the_files_not_found_in_the_library_only_when_there_are_som
     let _ = arrive(&mut app, state(Some(plan(1_200_000_000, None, 0)), true));
     let lines = draw(&mut app)?;
     assert!(!shows(&lines, "not found in the library"), "{lines:#?}");
+    Ok(())
+}
+
+#[test]
+fn with_no_destination_chosen_the_form_asks_for_one_and_does_not_spin() -> Test {
+    let empty = State {
+        destinations_form: Some(DestinationsForm {
+            playlists: Vec::new().into(),
+            folders: Vec::new().into(),
+            plan: None,
+        }),
+        ..State::default()
+    };
+    let mut app = app_with(120, 50, State::default());
+    let _ = press(&mut app, KeyCode::Left);
+    let _ = press(&mut app, KeyCode::Enter);
+    let _ = arrive(&mut app, empty);
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Choose a destination"), "{lines:#?}");
+    assert!(!shows(&lines, "Working out"), "{lines:#?}");
+    assert_eq!(sdl::wake::next_wake(&app), None);
+    Ok(())
+}
+
+#[test]
+fn the_plan_says_how_many_songs_go_without_a_genre() -> Test {
+    let mut app = app_with(120, 50, state(None, false));
+    let _ = press(&mut app, KeyCode::Left);
+    let _ = press(&mut app, KeyCode::Enter);
+    let mut planned = state(Some(plan(1_200_000_000, None, 0)), true);
+    planned.destinations.waiting_for_genre = 240;
+    let _ = arrive(&mut app, planned);
+    // The summary wraps, so it is read across its rows.
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "240 songs have no genre yet"), "{lines:#?}");
+    assert!(shows(&lines, "without one"), "{lines:#?}");
     Ok(())
 }

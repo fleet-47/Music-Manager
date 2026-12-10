@@ -99,11 +99,14 @@ impl App {
             KeyCode::Char('?') => self.popups.push(Popup::Help { scroll: 0 }),
             KeyCode::Char('g') => return send(Command::AskGenresAgain),
             KeyCode::Char('a') => {
-                self.popups.push(Popup::Attention { scroll: 0 });
+                self.popups.push(Popup::Attention { scroll: 0, at: 0 });
                 return send(Command::OpenAttention);
             }
             KeyCode::Char('s') => return self.stop_or_pause(),
-            KeyCode::Char('i') if !self.state.tools.missing.is_empty() => {
+            KeyCode::Char('u') => return self.sync_again(),
+            KeyCode::Char('i')
+                if !self.state.tools.missing.is_empty() && !self.state.tools.installing =>
+            {
                 return send(Command::InstallTools);
             }
             KeyCode::Char('q') => return self.quit_or_ask(),
@@ -111,6 +114,21 @@ impl App {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// `u`: sync the sources ticked before again, through the sign-in but without filling in the
+    /// form; nothing when no source was ever synced.
+    fn sync_again(&mut self) -> Vec<Cmd> {
+        if self.state.sources.lines.is_empty() {
+            return Vec::new();
+        }
+        self.popups.push(Popup::Sources(SourcesPopup {
+            quick: true,
+            ..SourcesPopup::default()
+        }));
+        let mut commands = send(Command::OpenSources);
+        commands.extend(self.sync_popups());
+        commands
     }
 
     /// `s`: pause or resume downloads on Sources, stop the sync out on Destinations.
@@ -150,22 +168,57 @@ impl App {
         }
     }
 
-    /// A key for the attention list: scroll it, or close it.
+    /// A key for the attention list: Up and Down move along the songs, Home and End to the
+    /// first and last, the page keys scroll; Enter on a held song opens Review on it; Esc and
+    /// `q` close it.
     fn feed_attention(&mut self, popup: Popup, action: Action<'_>) -> Vec<Cmd> {
+        let at = match &popup {
+            Popup::Attention { at, .. } => *at,
+            _ => 0,
+        };
         self.popups.push(popup);
         let Action::Key(key) = action else {
             return Vec::new();
         };
-        if self.scroll_key(key) {
-            return Vec::new();
-        }
         match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
-                self.popups.pop();
-                send(Command::CloseAttention)
+            KeyCode::Up => self.attention_to(at.saturating_sub(1)),
+            KeyCode::Down => self.attention_to(at.saturating_add(1)),
+            KeyCode::Home => self.attention_to(0),
+            KeyCode::End => self.attention_to(usize::MAX),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let _ = self.scroll_key(key);
             }
-            _ => Vec::new(),
+            KeyCode::Enter => return self.review_from_attention(at),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.popups.pop();
+                return send(Command::CloseAttention);
+            }
+            _ => {}
         }
+        Vec::new()
+    }
+
+    /// Enter on song `at` of the attention list: a held song closes the list and opens Review
+    /// filtered to its title; a failed song has nothing to open.
+    fn review_from_attention(&mut self, at: usize) -> Vec<Cmd> {
+        let Some(sdl_core::SongList::Attention(songs)) = &self.state.songs_open else {
+            return Vec::new();
+        };
+        let Some(song) = songs
+            .get(at)
+            .filter(|song| song.kind == sdl_core::AttentionKind::Held)
+        else {
+            return Vec::new();
+        };
+        let title = song.title.clone();
+        self.popups.pop();
+        let mut review = super::popup::ReviewPopup::default();
+        super::review::filter_to(&mut review, &title);
+        self.popups.push(Popup::Review(review));
+        vec![
+            Cmd::Send(Command::CloseAttention),
+            Cmd::Send(Command::OpenReview(None)),
+        ]
     }
 
     /// Quit at once, or ask first while something must be waited for.
@@ -207,6 +260,41 @@ impl App {
                 self.popups.push(Popup::Quit { yes: yes != moves });
                 Vec::new()
             }
+        }
+    }
+
+    /// A key for the question Esc asks in Review: `y` applies the choices and `n` discards them,
+    /// both closing Review; Esc goes back to Review with nothing lost; Enter presses the focused
+    /// answer, and the other keys move the focus.
+    fn feed_apply_choices(&mut self, yes: bool, action: Action<'_>) -> Vec<Cmd> {
+        let Action::Key(key) = action else {
+            self.popups.push(Popup::ApplyChoices { yes });
+            return Vec::new();
+        };
+        let answer = match key.code {
+            KeyCode::Char('y' | 'Y') => Some(true),
+            KeyCode::Char('n' | 'N') => Some(false),
+            KeyCode::Enter => Some(yes),
+            KeyCode::Esc => return Vec::new(),
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                self.popups.push(Popup::ApplyChoices { yes: !yes });
+                return Vec::new();
+            }
+            _ => {
+                self.popups.push(Popup::ApplyChoices { yes });
+                return Vec::new();
+            }
+        };
+        let Some(Popup::Review(review)) = self.popups.pop() else {
+            return Vec::new();
+        };
+        if answer == Some(true) {
+            send(Command::ApplyReview(super::review::to_apply(
+                &self.state,
+                &review,
+            )))
+        } else {
+            send(Command::CloseReview)
         }
     }
 
@@ -255,6 +343,7 @@ impl App {
     fn answer_eject(&mut self, question: EjectPopup, yes: bool) -> Vec<Cmd> {
         self.asked.eject_answered = self.state.eject.is_some();
         if yes {
+            self.ejecting = Some(question.device.name.clone());
             send(Command::Eject(question.device))
         } else {
             send(Command::KeepMounted)
@@ -333,6 +422,7 @@ impl App {
             Popup::Attention { .. } => self.feed_attention(popup, action),
             Popup::Eject(question) => self.feed_eject(question, action),
             Popup::Quit { yes } => self.feed_quit(yes, action),
+            Popup::ApplyChoices { yes } => self.feed_apply_choices(yes, action),
             Popup::Help { .. } => self.feed_help(popup, action),
         }
     }
@@ -351,7 +441,11 @@ impl App {
 
     fn feed_sources(&mut self, mut form: SourcesPopup, action: Action<'_>) -> Vec<Cmd> {
         form.prepare(&self.state);
-        let description = forms::sources(&self.state, &form.input);
+        let description = crate::view::popups::fitted(
+            forms::sources(&self.state, &form.input),
+            &form.input,
+            self.size,
+        );
         let reaction = sdl_form::update(&description, &mut form.input, action);
         let step = self
             .state
@@ -390,12 +484,35 @@ impl App {
         let state = &self.state;
         let held = state.sources_form.is_some();
         let reviewing = matches!(state.songs_open, Some(sdl_core::SongList::Review(_)));
+        let again: Vec<sdl_core::SourceId> = state
+            .sources
+            .lines
+            .iter()
+            .map(|line| line.id.clone())
+            .collect();
         let arranging = state.destinations_form.is_some();
         let offer = state.eject.clone();
         self.popups.retain_mut(|popup| match popup {
             Popup::Sources(form) => {
                 form.seen |= held;
                 form.prepare(state);
+                let step = state
+                    .sources_form
+                    .as_ref()
+                    .map(|shown| (shown.sign_in.clone(), !shown.lists.is_empty()));
+                match step {
+                    Some((SignInState::NeedsBrowser | SignInState::WaitingForBrowser, _)) => {
+                        form.quick = false;
+                    }
+                    Some((SignInState::SignedIn, true)) if form.quick => {
+                        commands.push(Cmd::Send(Command::StartSourcesSync {
+                            ticked: again.clone(),
+                            import: None,
+                        }));
+                        return false;
+                    }
+                    _ => {}
+                }
                 !form.seen || held
             }
             Popup::Review(review) => {
@@ -415,7 +532,15 @@ impl App {
             | Popup::Library(_)
             | Popup::Attention { .. }
             | Popup::Quit { .. }
+            | Popup::ApplyChoices { .. }
             | Popup::Help { .. } => true,
+        });
+        // The question about Review's choices goes with Review.
+        let mut below_review = false;
+        self.popups.retain(|popup| {
+            let keep = !matches!(popup, Popup::ApplyChoices { .. }) || below_review;
+            below_review = matches!(popup, Popup::Review(_));
+            keep
         });
         match offer {
             None => self.asked.eject_answered = false,

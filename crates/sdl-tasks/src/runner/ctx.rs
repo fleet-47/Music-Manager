@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sdl_core::{
-    Config, DestinationsForm, Device, ErrorInfo, Library, LibraryId, SourcesForm, State,
-    ToolsStatus,
+    Config, DestinationsForm, Device, ErrorInfo, Library, LibraryId, NoticeKind, SourcesForm,
+    State, ToolsStatus,
 };
 use sdl_store::{Session, SongsOpen, Store, StoreError};
 use tokio::sync::{Notify, watch};
@@ -105,7 +105,12 @@ impl Ctx {
 
     /// Adds a notice and publishes.
     pub(crate) fn notice(&self, info: &ErrorInfo) {
-        if let Err(error) = self.store.add_notice(info) {
+        self.notice_of(NoticeKind::Problem, info);
+    }
+
+    /// Adds a notice of a kind and publishes.
+    pub(crate) fn notice_of(&self, kind: NoticeKind, info: &ErrorInfo) {
+        if let Err(error) = self.store.add_notice_of(kind, info) {
             // The store itself is failing; there is nowhere left to say so.
             drop(error);
         }

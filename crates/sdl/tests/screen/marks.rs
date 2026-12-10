@@ -67,6 +67,7 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
             lines: vec![player("SNOWSKY")].into(),
             waiting_for_genre: 49,
             sync_out_running: false,
+            sync_out: None,
             finished: sdl_core::Finished::default(),
         },
         ..State::default()
@@ -74,14 +75,16 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
     let lines = draw(&mut app_with(120, 17, state.clone()))?;
     let top: Vec<char> = lines[0].chars().collect();
     let part = |from: usize, to: usize| top[from..to].iter().collect::<String>();
-    // Sources: the held count; Library: the spinner and "genres"; Destinations: the player and
-    // the songs waiting for a genre.
+    // Sources: the spinner with how many download, and the held count; Library: the still note
+    // glyph and "genres" (it changes once per song, so it does not spin); Destinations: the
+    // player. Songs waiting for a genre are said in the Destinations form's plan, not here.
     assert!(part(0, 45).contains("⚑ 143"), "{}", lines[0]);
-    let genres = columns_of(&lines, 0, " genres");
-    let at = *genres.first().ok_or("no genres mark")?;
+    let downloading = columns_of(&lines, 0, " 2 downloading");
+    let at = *downloading.first().ok_or("no downloading mark")?;
     assert!(is_spinner(&part(at - 1, at)), "{}", lines[0]);
+    assert!(part(46, 72).contains("♪ genres"), "{}", lines[0]);
     assert!(part(75, 120).contains("● SNOWSKY"), "{}", lines[0]);
-    assert!(part(75, 120).contains("⧗ 49 genres"), "{}", lines[0]);
+    assert!(!part(75, 120).contains("genres"), "{}", lines[0]);
     // In hand: the songs downloading.
     assert!(shows(&lines, "♪ Judy Is a Punk · Ramones"), "{lines:#?}");
     assert!(shows(&lines, "♪ Tadow · Masego"), "{lines:#?}");
@@ -95,6 +98,7 @@ fn borders_carry_their_marks_and_the_sources_card_names_what_is_in_hand() -> Tes
                 counts: SourceCounts::default(),
                 last_sync: None,
                 being_listed: true,
+                listed: None,
             }]
             .into(),
             ..SourcesCard::default()

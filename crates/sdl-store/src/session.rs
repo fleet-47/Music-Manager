@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sdl_core::{
-    DestinationsForm, Device, ErrorInfo, InstallOutcome, LibraryId, ListChoice, PlanStatus,
-    PlanSummary, SignInState, SourceId, SourcesForm, Tool, ToolsStatus,
+    DestinationId, DestinationsForm, Device, ErrorInfo, InstallOutcome, LibraryId, ListChoice,
+    NoticeKind, PlanStatus, PlanSummary, SignInState, SongId, SourceId, SourcesForm, Tool,
+    ToolsStatus,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -46,6 +47,8 @@ pub enum Session {
     Ejecting(bool),
     /// The libraries whose folders were found at start.
     LibrariesFound(Vec<LibraryId>),
+    /// Whether the libraries' files are being read at start.
+    ReadingLibrary(bool),
 }
 
 /// What the session holds, as the state needs it.
@@ -57,9 +60,50 @@ pub(crate) struct SessionRead {
     pub(crate) eject: Option<Device>,
     pub(crate) players: Vec<Device>,
     pub(crate) tools: ToolsStatus,
-    pub(crate) sync_out_running: bool,
-    pub(crate) ejecting: bool,
+    pub(crate) running: Running,
     pub(crate) libraries_found: Vec<String>,
+}
+
+/// What runs now that the state says: a sync out, an eject, reading the libraries at start.
+pub(crate) struct Running {
+    pub(crate) sync_out: bool,
+    pub(crate) ejecting: bool,
+    pub(crate) reading_library: bool,
+}
+
+/// How far the sync out that runs has got, as the session keeps it: the songs in hand by ID.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SyncOutRow {
+    pub(crate) destination: String,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+    pub(crate) in_hand: Vec<String>,
+}
+
+/// The sync out's progress, while one has begun.
+pub(crate) fn sync_out_row(conn: &Connection) -> Result<Option<SyncOutRow>, StoreError> {
+    get_toml(conn, SYNC_OUT_PROGRESS)
+}
+
+/// The key the sync out's progress is kept under.
+const SYNC_OUT_PROGRESS: &str = "sync_out_progress";
+
+/// The text a notice kind is stored as.
+const fn notice_kind_text(kind: NoticeKind) -> &'static str {
+    match kind {
+        NoticeKind::Problem => "problem",
+        NoticeKind::RateLimit => "rate_limit",
+        NoticeKind::Skipped => "skipped",
+    }
+}
+
+/// The notice kind a stored text names.
+pub(crate) fn notice_kind_of_text(text: &str) -> NoticeKind {
+    match text {
+        "rate_limit" => NoticeKind::RateLimit,
+        "skipped" => NoticeKind::Skipped,
+        _ => NoticeKind::Problem,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -245,12 +289,88 @@ impl Store {
     /// # Errors
     /// SQLite refused.
     pub fn add_notice(&self, notice: &ErrorInfo) -> Result<(), StoreError> {
+        self.add_notice_of(NoticeKind::Problem, notice)
+    }
+
+    /// Adds a notice of a kind (F1): the screen titles it by its kind.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn add_notice_of(&self, kind: NoticeKind, notice: &ErrorInfo) -> Result<(), StoreError> {
         self.with(|conn| {
             conn.execute(
-                "INSERT INTO notice (message, advice) VALUES (?1, ?2)",
-                params![notice.message, notice.advice],
+                "INSERT INTO notice (kind, message, advice) VALUES (?1, ?2, ?3)",
+                params![notice_kind_text(kind), notice.message, notice.advice],
             )?;
             Ok(())
+        })
+    }
+
+    /// Begins a sync out's progress (F10): to `destination`, writing `total` files, none
+    /// settled and none in hand.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn begin_sync_out(
+        &self,
+        destination: &DestinationId,
+        total: u64,
+    ) -> Result<(), StoreError> {
+        let row = SyncOutRow {
+            destination: destination.0.clone(),
+            done: 0,
+            total,
+            in_hand: Vec::new(),
+        };
+        let text = toml::to_string(&row)?;
+        self.with(|conn| set(conn, SYNC_OUT_PROGRESS, Some(text)))
+    }
+
+    /// The songs whose files the sync out takes in hand.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn sync_out_take(&self, songs: &[SongId]) -> Result<(), StoreError> {
+        self.change_sync_out(|row| {
+            row.in_hand.extend(songs.iter().map(|song| song.0.clone()));
+        })
+    }
+
+    /// A song whose file the sync out puts back to wait, unwritten.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn sync_out_put_back(&self, song: &SongId) -> Result<(), StoreError> {
+        self.change_sync_out(|row| row.in_hand.retain(|held| *held != song.0))
+    }
+
+    /// A song whose file the sync out settled: written, there already, or failed.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn sync_out_settle(&self, song: &SongId) -> Result<(), StoreError> {
+        self.change_sync_out(|row| {
+            row.in_hand.retain(|held| *held != song.0);
+            row.done = row.done.saturating_add(1);
+        })
+    }
+
+    /// Ends the sync out's progress.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn end_sync_out(&self) -> Result<(), StoreError> {
+        self.with(|conn| set(conn, SYNC_OUT_PROGRESS, None))
+    }
+
+    /// Changes the sync out's progress in one step; with none begun, nothing.
+    fn change_sync_out(&self, change: impl FnOnce(&mut SyncOutRow)) -> Result<(), StoreError> {
+        self.with(|conn| {
+            let Some(mut row) = sync_out_row(conn)? else {
+                return Ok(());
+            };
+            change(&mut row);
+            set(conn, SYNC_OUT_PROGRESS, Some(toml::to_string(&row)?))
         })
     }
 
@@ -321,6 +441,7 @@ fn encode(piece: Session) -> Result<(&'static str, Option<String>), StoreError> 
             Session::DownloadsPaused(paused) => ("paused", flag(paused)),
             Session::SyncOutRunning(running) => ("sync_out", flag(running)),
             Session::Ejecting(running) => ("ejecting", flag(running)),
+            Session::ReadingLibrary(reading) => ("reading_library", flag(reading)),
             Session::LibrariesFound(libraries) => (
                 "libraries_found",
                 Some(toml::to_string(&FoundRow {
@@ -484,8 +605,11 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
             .map(|row| row.devices.into_iter().map(Device::from).collect())
             .unwrap_or_default(),
         tools,
-        sync_out_running: get(conn, "sync_out")?.is_some(),
-        ejecting: get(conn, "ejecting")?.is_some(),
+        running: Running {
+            sync_out: get(conn, "sync_out")?.is_some(),
+            ejecting: get(conn, "ejecting")?.is_some(),
+            reading_library: get(conn, "reading_library")?.is_some(),
+        },
         libraries_found: get_toml::<FoundRow>(conn, "libraries_found")?
             .map(|row| row.libraries)
             .unwrap_or_default(),

@@ -62,6 +62,21 @@ impl Store {
         library: &LibraryId,
         source: &Source,
     ) -> Result<Listing, StoreError> {
+        self.begin_listing_of(library, source, None)
+    }
+
+    /// Begins listing `source` for `library`, as [`Store::begin_listing`], with the entries the
+    /// source said it has when it said (F4): the state shows how far the listing has got of
+    /// them.
+    ///
+    /// # Errors
+    /// SQLite refused.
+    pub fn begin_listing_of(
+        &self,
+        library: &LibraryId,
+        source: &Source,
+        expected: Option<u64>,
+    ) -> Result<Listing, StoreError> {
         let library = String::from(library.clone());
         let round = self.with(|conn| {
             let tx = conn.transaction()?;
@@ -71,8 +86,9 @@ impl Store {
                 params![library, source.id.0],
             )?;
             tx.execute(
-                "INSERT OR IGNORE INTO listing (library, source) VALUES (?1, ?2)",
-                params![library, source.id.0],
+                "INSERT INTO listing (library, source, entries, expected) VALUES (?1, ?2, 0, ?3)
+                 ON CONFLICT (library, source) DO UPDATE SET entries = 0, expected = ?3",
+                params![library, source.id.0, expected.map(signed)],
             )?;
             let round = tx.query_row(
                 "SELECT list_round FROM source WHERE library = ?1 AND id = ?2",
@@ -152,6 +168,13 @@ impl Listing {
                 }
                 position = position.saturating_add(1);
             }
+            let entries = u64::try_from(page.entries.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(u64::try_from(page.unreadable).unwrap_or(u64::MAX));
+            tx.execute(
+                "UPDATE listing SET entries = entries + ?3 WHERE library = ?1 AND source = ?2",
+                params![self.library, self.source, signed(entries)],
+            )?;
             tx.commit()?;
             Ok(())
         })?;

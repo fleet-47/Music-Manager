@@ -35,6 +35,7 @@ fn source(name: &str) -> SourceLine {
         counts: SourceCounts::default(),
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 
@@ -82,17 +83,21 @@ fn state() -> State {
 
 /// Whether the keyboard is on the line of `name` below the border, in the columns from `from`.
 fn marked(lines: &[String], name: &str, from: usize) -> Result<bool, String> {
-    let row = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, line)| line.chars().skip(from).collect::<String>().contains(name))
-        .map(|(at, _)| at)
-        .ok_or_else(|| format!("no row for {name}: {lines:#?}"))?;
-    let at = *columns_of(lines, row, name)
-        .iter()
-        .find(|at| **at >= from)
-        .ok_or("no column")?;
+    // A line's name follows its kind glyph; the headline also names a destination.
+    let (row, at) = (1..lines.len())
+        .find_map(|row| {
+            columns_of(lines, row, name)
+                .into_iter()
+                .find(|at| {
+                    *at >= from
+                        && lines[row]
+                            .chars()
+                            .nth(at.saturating_sub(2))
+                            .is_some_and(|c| "●○▸≣♥▶↗⇤".contains(c))
+                })
+                .map(|at| (row, at))
+        })
+        .ok_or_else(|| format!("no line for {name}: {lines:#?}"))?;
     Ok(lines[row].chars().nth(at.saturating_sub(4)) == Some('›'))
 }
 
@@ -106,16 +111,7 @@ fn a_click_chooses_a_card_or_line_or_presses_a_footer_key_and_the_wheel_scrolls_
     assert!(shows(&draw(&mut app)?, "› Library"));
     // A click on a line chooses that line: the second destination.
     let lines = draw(&mut app)?;
-    let beta = row_of(&lines, "Beta").ok_or("no Beta")?;
-    let beta = if beta == 0 {
-        lines
-            .iter()
-            .skip(1)
-            .position(|line| line.contains("Beta"))
-            .map_or(0, |at| at + 1)
-    } else {
-        beta
-    };
+    let beta = row_of(&lines, "● Beta").ok_or("no Beta")?;
     assert_eq!(click(&mut app, 90, beta), Vec::new());
     let lines = draw(&mut app)?;
     assert!(shows(&lines, "› Destinations"), "{lines:#?}");

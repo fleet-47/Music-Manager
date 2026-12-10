@@ -45,6 +45,8 @@ pub struct LineSpec {
     pub glyph_style: Style,
     /// The name; it wraps when it is long.
     pub name: String,
+    /// A dim tag after the name (a destination's format), when there is one.
+    pub tag: Option<String>,
     /// The number shown after the name.
     pub total: String,
     /// The small bar's parts.
@@ -55,70 +57,81 @@ pub struct LineSpec {
     pub mark: Option<(String, Style)>,
 }
 
+/// A card's headline: what is done, large, and of how many, in words.
+#[derive(Debug, Clone)]
+pub struct Headline {
+    /// The songs done at this stage: the large number.
+    pub done: u64,
+    /// The songs it is out of.
+    pub of: u64,
+    /// What the done songs are: `in library`, `have genres`, `on SNOWSKY`.
+    pub words: String,
+}
+
+impl Headline {
+    /// `/ 2,214 in library`: what follows the large number.
+    fn rest(&self) -> String {
+        format!("/ {} {}", num(self.of), self.words)
+    }
+}
+
 /// What one card shows.
 #[derive(Debug, Clone)]
 pub struct CardSpec {
     /// The name in the border.
     pub name: String,
-    /// The large total.
-    pub total: u64,
+    /// The headline.
+    pub headline: Headline,
+    /// What a card with nothing in it says in place of its head (first run).
+    pub empty: Option<String>,
     /// The states, in order.
     pub counts: Vec<Count>,
     /// The parts of the bar split by state.
     pub bar: Vec<(u64, Style)>,
     /// What the bar is out of.
     pub bar_total: u64,
-    /// Whether the card waits for the owner (held or failed songs).
+    /// Whether the card waits for the owner.
     pub waits: bool,
     /// Whether the card's stage has work in hand.
     pub runs: bool,
-    /// The mark on the border's right.
-    pub mark: Option<Line<'static>>,
+    /// The marks on the border's right, most needed first: those that do not fit beside the
+    /// name are left out from the last.
+    pub mark: Vec<Span<'static>>,
     /// The rate and time left, on the right of what is in hand.
     pub rate: Option<String>,
-    /// Songs finished in each of the last minutes, for the rate graph.
+    /// Songs finished in each of the last minutes, oldest first, for the rate graph; empty for
+    /// none.
     pub graph: Vec<u64>,
+    /// Whether the stage runs, so the graph is drawn bright; else dim.
+    pub graph_live: bool,
     /// What is in hand, one line each, or the storage meter: under the bar.
     pub hand: Vec<Line<'static>>,
     /// One line per source or destination.
     pub lines: Vec<LineSpec>,
-    /// What the keys do here, as key and words.
-    pub keys: Vec<(&'static str, &'static str)>,
 }
 
-/// The states as one wrapped paragraph; the chosen card adds the words.
+/// The states as one wrapped paragraph; the chosen card adds the words. A state with no songs is
+/// dim, and keeps its place.
 fn states(spec: &CardSpec, chosen: bool, theme: Theme) -> Paragraph<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (at, count) in spec.counts.iter().enumerate() {
         if at > 0 {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(count.glyph, count.style));
+        let (glyph_style, number_style) = if count.songs == 0 {
+            (theme.secondary(), theme.secondary())
+        } else {
+            (count.style, theme.emphasis())
+        };
+        spans.push(Span::styled(count.glyph, glyph_style));
         spans.push(Span::styled(
             format!("{NBSP}{}", num(count.songs)),
-            theme.emphasis(),
+            number_style,
         ));
         if chosen {
             let word = count.word.replace(' ', &NBSP.to_string());
             spans.push(Span::styled(format!("{NBSP}{word}"), theme.secondary()));
         }
-    }
-    Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true })
-}
-
-/// What the keys do here, wrapped: the chosen card puts the key before each action. An action
-/// stays on one line.
-fn keys(spec: &CardSpec, chosen: bool, theme: Theme) -> Paragraph<'static> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    for (at, (key, word)) in spec.keys.iter().enumerate() {
-        if at > 0 {
-            spans.push(Span::raw("  "));
-        }
-        let word = word.replace(' ', &NBSP.to_string());
-        if chosen {
-            spans.push(Span::styled(format!("{key}{NBSP}"), theme.emphasis()));
-        }
-        spans.push(Span::styled(word, theme.secondary()));
     }
     Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true })
 }
@@ -164,10 +177,18 @@ fn columns(lines: &[LineSpec], width_of_list: u16) -> Columns {
     }
 }
 
-fn name_of(line: &LineSpec, theme: Theme) -> Paragraph<'_> {
-    Paragraph::new(line.name.as_str())
-        .style(theme.body())
-        .wrap(Wrap { trim: true })
+fn name_of(line: &LineSpec, theme: Theme) -> Paragraph<'static> {
+    let name_style = if line.selected {
+        theme.body().bold()
+    } else {
+        theme.body()
+    };
+    let mut spans = vec![Span::styled(line.name.clone(), name_style)];
+    if let Some(tag) = &line.tag {
+        // The tag stays whole when the name wraps.
+        spans.push(Span::styled(format!(" ·{NBSP}{tag}"), theme.secondary()));
+    }
+    Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true })
 }
 
 /// Rows a line takes: its name wrapped.
@@ -205,12 +226,10 @@ fn draw_lines(
             Rect::new(area.x.saturating_add(2), y, 1, 1),
         );
         let name_x = area.x.saturating_add(4);
-        let name = if line.selected {
-            name_of(line, theme).style(theme.body().bold())
-        } else {
-            name_of(line, theme)
-        };
-        frame.render_widget(name, Rect::new(name_x, y, columns.name, rows));
+        frame.render_widget(
+            name_of(line, theme),
+            Rect::new(name_x, y, columns.name, rows),
+        );
         let total_x = name_x.saturating_add(columns.name);
         frame.render_widget(
             Line::styled(line.total.as_str(), theme.emphasis()).right_aligned(),
@@ -278,9 +297,11 @@ struct Asks {
 
 /// Whole parts drop in this order: the rate graph, then the lines, then what is in hand; what
 /// is in hand is summed up on its first row before it drops. When not every line fits, the last
-/// row of the list says how many more there are. Rows to spare go, in order, to a blank row
-/// between the lines of the list, to what is in hand in full, to a taller rate graph, and to a
-/// blank row above the list. The graph stays straight under the rate it draws.
+/// row of the list says how many more there are; with room for one line only, that line is
+/// shown alone (the first of `heights`, which the caller starts at the line the keyboard is on).
+/// Rows to spare go, in order, to a blank row between the lines of the list, to what is in hand
+/// in full, to a taller rate graph, and to a blank row above the list. The graph stays straight
+/// under the rate it draws.
 fn plan(room: u16, asks: Asks, heights: &[u16]) -> Plan {
     let all = heights
         .iter()
@@ -302,11 +323,9 @@ fn plan(room: u16, asks: Asks, heights: &[u16]) -> Plan {
         return nothing;
     }
     if asks.summed.saturating_add(all) > room {
+        let avail = room.saturating_sub(asks.summed);
         // The list takes what is left, and its last row says how many lines it leaves out.
-        let left = room.saturating_sub(asks.summed).saturating_sub(1);
-        if left == 0 {
-            return Plan { hand, ..nothing };
-        }
+        let left = avail.saturating_sub(1);
         let mut used = 0_u16;
         let mut lines = 0_usize;
         for rows in heights {
@@ -315,6 +334,15 @@ fn plan(room: u16, asks: Asks, heights: &[u16]) -> Plan {
             }
             used = used.saturating_add(*rows);
             lines = lines.saturating_add(1);
+        }
+        if lines == 0 {
+            // No room for a line and the row that counts the rest: the one line alone.
+            let one = heights.first().is_some_and(|rows| *rows <= avail);
+            return Plan {
+                hand,
+                lines: usize::from(one),
+                ..nothing
+            };
         }
         return Plan {
             hand,
@@ -347,9 +375,29 @@ fn plan(room: u16, asks: Asks, heights: &[u16]) -> Plan {
     plan
 }
 
-/// The card's frame: its border tells the card's state, its name is in the border and the mark on
-/// the border's right.
-fn frame_of(spec: &CardSpec, chosen: bool, theme: Theme) -> Block<'static> {
+/// The marks that fit in `room` columns, two spaces apart; `None` when none does.
+fn fitted(marks: &[Span<'static>], room: u16) -> Option<Line<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0_u16;
+    for mark in marks {
+        let gap = if spans.is_empty() { 0 } else { 2 };
+        let wide = u16::try_from(mark.width()).unwrap_or(u16::MAX);
+        let after = used.saturating_add(gap).saturating_add(wide);
+        if after > room {
+            break;
+        }
+        if gap > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(mark.clone());
+        used = after;
+    }
+    (!spans.is_empty()).then(|| Line::from(spans))
+}
+
+/// The card's frame: its border tells the card's state, its name is in the border and the marks
+/// that fit on the border's right.
+fn frame_of(spec: &CardSpec, chosen: bool, columns: u16, theme: Theme) -> Block<'static> {
     let (border_type, border_style) = if spec.waits {
         (
             if chosen {
@@ -380,6 +428,8 @@ fn frame_of(spec: &CardSpec, chosen: bool, theme: Theme) -> Block<'static> {
     } else {
         spec.name.clone()
     };
+    // The corners, the name and a column between the name and the marks.
+    let room = columns.saturating_sub(3).saturating_sub(width(&name));
     let block = Block::bordered()
         .border_type(border_type)
         .border_style(border_style)
@@ -389,67 +439,106 @@ fn frame_of(spec: &CardSpec, chosen: bool, theme: Theme) -> Block<'static> {
             Style::new()
         })
         .title(Line::styled(name, theme.heading()));
-    match &spec.mark {
-        Some(mark) => block.title(mark.clone().right_aligned()),
+    match fitted(&spec.mark, room) {
+        Some(mark) => block.title(mark.right_aligned()),
         None => block,
     }
 }
 
-/// Rows inside a card from which the total is drawn large.
+/// Rows inside a card from which the headline is drawn large.
 const BIG_FROM: u16 = 16;
 
-/// Draw the large total at the top of `inner`: large digits when the card has the rows and the
-/// width for them, else bold text. The rows it took.
-fn draw_total(frame: &mut Frame, inner: Rect, total: u64, theme: Theme) -> u16 {
-    let digits = num(total);
+/// Draw the headline at the top of `inner`: the done count in large digits when the card has
+/// the rows and the width for them, the words beside them on their last row, or on a row of
+/// their own when they do not fit there; else the whole headline as text, the number bold.
+/// The rows it took, and whether it was large.
+fn draw_headline(frame: &mut Frame, inner: Rect, headline: &Headline, theme: Theme) -> (u16, bool) {
+    let digits = num(headline.done);
+    let rest = headline.rest();
     let big = BigNumber {
         text: &digits,
         style: theme.emphasis(),
     };
     let big_width = big.width();
-    // The word "songs" follows the number on its last row.
-    let word_width = 6;
-    if inner.height >= BIG_FROM && big_width.saturating_add(word_width) <= inner.width {
+    if inner.height >= BIG_FROM && big_width <= inner.width {
         frame.render_widget(big, Rect::new(inner.x, inner.y, big_width, digits::ROWS));
-        frame.render_widget(
-            Line::styled("songs", theme.secondary()),
-            Rect::new(
-                inner.x.saturating_add(big_width).saturating_add(1),
-                inner.y.saturating_add(digits::ROWS.saturating_sub(1)),
-                word_width.saturating_sub(1),
-                1,
-            ),
-        );
-        return digits::ROWS;
+        let beside = big_width.saturating_add(1);
+        if beside.saturating_add(width(&rest)) <= inner.width {
+            frame.render_widget(
+                Line::styled(rest, theme.secondary()),
+                Rect::new(
+                    inner.x.saturating_add(beside),
+                    inner.y.saturating_add(digits::ROWS.saturating_sub(1)),
+                    inner.width.saturating_sub(beside),
+                    1,
+                ),
+            );
+            return (digits::ROWS, true);
+        }
+        let words = Paragraph::new(Line::styled(rest, theme.secondary())).wrap(Wrap { trim: true });
+        let rows = u16::try_from(words.line_count(inner.width)).unwrap_or(u16::MAX);
+        let below = inner.y.saturating_add(digits::ROWS);
+        let rows = rows.min(inner.bottom().saturating_sub(below));
+        frame.render_widget(words, Rect::new(inner.x, below, inner.width, rows));
+        return (digits::ROWS.saturating_add(rows), true);
     }
-    let line = Line::from(vec![
+    let text = Paragraph::new(Line::from(vec![
         Span::styled(digits, theme.emphasis().bold()),
-        Span::styled(" songs", theme.secondary()),
-    ]);
-    frame.render_widget(line, Rect { height: 1, ..inner });
-    1
+        Span::styled(format!(" {rest}"), theme.secondary()),
+    ]))
+    .wrap(Wrap { trim: true });
+    let rows = u16::try_from(text.line_count(inner.width))
+        .unwrap_or(u16::MAX)
+        .min(inner.height);
+    frame.render_widget(
+        text,
+        Rect {
+            height: rows,
+            ..inner
+        },
+    );
+    (rows, false)
 }
 
-/// The parts every card shows: the total, the states and the bar. The row under the bar.
+/// The parts every card shows: the headline, the states and the bar (two rows tall on a card
+/// with the large headline). A card with nothing in it says what to do instead. The row under
+/// what was drawn.
 fn draw_head(frame: &mut Frame, inner: Rect, spec: &CardSpec, chosen: bool, theme: Theme) -> u16 {
-    let total_rows = draw_total(frame, inner, spec.total, theme);
+    if let Some(empty) = &spec.empty {
+        let said = Paragraph::new(Line::styled(empty.clone(), theme.secondary()))
+            .wrap(Wrap { trim: true });
+        let rows = u16::try_from(said.line_count(inner.width))
+            .unwrap_or(u16::MAX)
+            .min(inner.height);
+        frame.render_widget(
+            said,
+            Rect {
+                height: rows,
+                ..inner
+            },
+        );
+        return inner.y.saturating_add(rows);
+    }
+    let (headline_rows, big) = draw_headline(frame, inner, &spec.headline, theme);
     let paragraph = states(spec, chosen, theme);
     let state_rows = u16::try_from(paragraph.line_count(inner.width)).unwrap_or(u16::MAX);
-    let below = inner.y.saturating_add(total_rows);
+    let below = inner.y.saturating_add(headline_rows);
     let shown = state_rows.min(inner.bottom().saturating_sub(below));
     frame.render_widget(paragraph, Rect::new(inner.x, below, inner.width, shown));
     let bar_y = below.saturating_add(shown);
-    if bar_y < inner.bottom() {
+    let bar_rows = if big { 2 } else { 1 };
+    let bar_rows = bar_rows.min(inner.bottom().saturating_sub(bar_y));
+    for row in 0..bar_rows {
         frame.render_widget(
             Bar {
                 parts: spec.bar.clone(),
                 total: spec.bar_total,
                 unfilled: theme.unfilled(),
             },
-            Rect::new(inner.x, bar_y, inner.width, 1),
+            Rect::new(inner.x, bar_y.saturating_add(row), inner.width, 1),
         );
     }
-    bar_y.saturating_add(1)
+    bar_y.saturating_add(bar_rows)
 }
 
 /// What is in hand in the width the rate leaves: summed up (its first line and how many more
@@ -488,6 +577,50 @@ fn hand_of(spec: &CardSpec, width_left: u16, theme: Theme) -> Option<Hand> {
 /// Rows of a card's inside for each row its rate graph may grow to.
 const GRAPH_SHARE: u16 = 8;
 
+/// The graph's minutes stretched over `columns`: each column shows the minute under it.
+fn stretched(graph: &[u64], columns: u16) -> Vec<u64> {
+    let minutes = graph.len();
+    (0..usize::from(columns))
+        .map(|column| {
+            let minute = column
+                .saturating_mul(minutes)
+                .checked_div(usize::from(columns))
+                .unwrap_or(0);
+            graph.get(minute).copied().unwrap_or(0)
+        })
+        .collect()
+}
+
+/// Draw the rate graph in `area`: the minutes stretched across its width and, when it has two
+/// rows or more, its last row says the peak and the minutes it covers.
+fn draw_graph(frame: &mut Frame, area: Rect, spec: &CardSpec, theme: Theme) {
+    let style = if spec.graph_live {
+        theme.running()
+    } else {
+        theme.secondary()
+    };
+    let bars = if area.height >= 2 {
+        let peak = spec.graph.iter().copied().max().unwrap_or(0);
+        let caption = format!("peak {peak}/min · {} min", spec.graph.len());
+        frame.render_widget(
+            Line::styled(caption, theme.secondary()).right_aligned(),
+            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+        );
+        Rect {
+            height: area.height.saturating_sub(1),
+            ..area
+        }
+    } else {
+        area
+    };
+    frame.render_widget(
+        Sparkline::default()
+            .data(stretched(&spec.graph, area.width))
+            .style(style),
+        bars,
+    );
+}
+
 /// Draw `spec` in `rect`; the places the lines were drawn, for the mouse.
 pub fn draw(
     frame: &mut Frame,
@@ -496,7 +629,7 @@ pub fn draw(
     chosen: bool,
     theme: Theme,
 ) -> Vec<(Rect, usize)> {
-    let block = frame_of(spec, chosen, theme);
+    let block = frame_of(spec, chosen, rect.width, theme);
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if inner.is_empty() {
@@ -504,18 +637,7 @@ pub fn draw(
     }
     let mut top = draw_head(frame, inner, spec, chosen, theme);
     // What is left is shared out whole parts at a time.
-    let mut room = inner.bottom().saturating_sub(top);
-    let keys = keys(spec, chosen, theme);
-    let key_rows = if spec.keys.is_empty() {
-        0
-    } else {
-        u16::try_from(keys.line_count(inner.width)).unwrap_or(u16::MAX)
-    };
-    if key_rows > 0 && key_rows <= room {
-        room = room.saturating_sub(key_rows);
-        let at = inner.bottom().saturating_sub(key_rows);
-        frame.render_widget(keys, Rect::new(inner.x, at, inner.width, key_rows));
-    }
+    let room = inner.bottom().saturating_sub(top);
     // What is in hand takes the width the rate leaves; the rate is on the right of its first row.
     let rate_width = spec
         .rate
@@ -564,11 +686,11 @@ pub fn draw(
         top = top.saturating_add(rows);
     }
     if plan.graph > 0 {
-        frame.render_widget(
-            Sparkline::default()
-                .data(spec.graph.iter().copied())
-                .style(theme.running()),
+        draw_graph(
+            frame,
             Rect::new(inner.x, top, inner.width, plan.graph),
+            spec,
+            theme,
         );
         top = top.saturating_add(plan.graph);
     }
@@ -595,26 +717,45 @@ pub fn draw(
     places
 }
 
-/// The card as one line: its name, total, bar and the one mark that matters.
-pub fn draw_one_line(frame: &mut Frame, rect: Rect, spec: &CardSpec, theme: Theme) {
-    let mark_w = spec
-        .mark
+/// The card as one line: its name (marked and bold when chosen), its headline in figures, its
+/// bar and the one mark that matters.
+pub fn draw_one_line(frame: &mut Frame, rect: Rect, spec: &CardSpec, chosen: bool, theme: Theme) {
+    let name = if chosen {
+        format!("› {}", spec.name)
+    } else {
+        spec.name.clone()
+    };
+    let figures = format!("{}/{}", num(spec.headline.done), num(spec.headline.of));
+    // The name, the figures, a bar of at least a few cells and the gaps between them.
+    let room = rect
+        .width
+        .saturating_sub(width(&name))
+        .saturating_sub(width(&figures))
+        .saturating_sub(4)
+        .saturating_sub(MIN_ONE_LINE_BAR);
+    let mark_line = fitted(&spec.mark, room);
+    let mark_w = mark_line
         .as_ref()
         .map_or(0, |mark| u16::try_from(mark.width()).unwrap_or(0));
-    let [name, total, _, bar, _, mark] = Layout::horizontal([
-        Constraint::Length(13),
-        Constraint::Length(7),
+    let [name_area, _, total, _, bar, _, mark] = Layout::horizontal([
+        Constraint::Length(width(&name)),
+        Constraint::Length(1),
+        Constraint::Length(width(&figures)),
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(mark_w),
     ])
     .areas(rect);
-    frame.render_widget(Line::styled(spec.name.as_str(), theme.heading()), name);
-    frame.render_widget(
-        Line::styled(num(spec.total), theme.emphasis()).right_aligned(),
-        total,
-    );
+    let name_style = if chosen {
+        theme.heading()
+    } else {
+        theme
+            .heading()
+            .remove_modifier(ratatui::style::Modifier::BOLD)
+    };
+    frame.render_widget(Line::styled(name, name_style), name_area);
+    frame.render_widget(Line::styled(figures, theme.emphasis()), total);
     frame.render_widget(
         Bar {
             parts: spec.bar.clone(),
@@ -623,7 +764,10 @@ pub fn draw_one_line(frame: &mut Frame, rect: Rect, spec: &CardSpec, theme: Them
         },
         bar,
     );
-    if let Some(line) = &spec.mark {
+    if let Some(line) = mark_line {
         frame.render_widget(line, mark);
     }
 }
+
+/// Fewest cells of the bar on a card drawn as one line.
+const MIN_ONE_LINE_BAR: u16 = 4;

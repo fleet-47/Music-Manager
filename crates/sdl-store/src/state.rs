@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use sdl_core::{
-    DestinationsCard, ErrorInfo, FINISHED_MINUTES, Finished, LibraryCard, LibraryGenres, LibraryId,
-    LibrarySummary, Notice, SongList, SourceCounts, SourceId, SourceLine, SourcesCard, State,
-    WantedSong,
+    DestinationId, DestinationsCard, ErrorInfo, FINISHED_MINUTES, Finished, LibraryCard,
+    LibraryGenres, LibraryId, LibrarySummary, Listed, Notice, SongList, SourceCounts, SourceId,
+    SourceLine, SourcesCard, State, SyncOutProgress, WantedSong,
 };
 
 use crate::destinations;
 use crate::listing::kind_of_text;
 use crate::review::{attention_in, held_in};
-use crate::session::{self, SongsOpen};
+use crate::session::{self, SongsOpen, notice_kind_of_text};
 use crate::sql::{maybe_unsigned, unsigned};
 use crate::{Store, StoreError};
 
@@ -48,24 +48,34 @@ fn tally(counts: &mut SourceCounts, state: &str, count: u64) {
 /// One line per ticked source, in the order the sources were first seen.
 fn source_lines(conn: &Connection, library: &str) -> Result<Vec<SourceLine>, StoreError> {
     let mut query = conn.prepare(
-        "SELECT id, kind, name, last_sync,
-                EXISTS (SELECT 1 FROM listing WHERE listing.library = source.library
-                        AND listing.source = source.id)
-         FROM source WHERE library = ?1 AND ticked = 1 ORDER BY rowid",
+        "SELECT source.id, source.kind, source.name, source.last_sync,
+                listing.source IS NOT NULL, listing.entries, listing.expected
+         FROM source LEFT JOIN listing
+           ON listing.library = source.library AND listing.source = source.id
+         WHERE source.library = ?1 AND source.ticked = 1 ORDER BY source.rowid",
     )?;
     let sources = query
         .query_map([library], |row| {
+            let being_listed = row.get::<_, bool>(4)?;
+            let listed = if being_listed {
+                Some(Listed {
+                    entries: maybe_unsigned(row, 5)?.unwrap_or(0),
+                    of: maybe_unsigned(row, 6)?,
+                })
+            } else {
+                None
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 maybe_unsigned(row, 3)?,
-                row.get::<_, bool>(4)?,
+                listed,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut lines = Vec::new();
-    for (id, kind, name, last_sync, being_listed) in sources {
+    for (id, kind, name, last_sync, listed) in sources {
         let mut counts = SourceCounts::default();
         let mut by_state = conn.prepare(
             "SELECT song.state, COUNT(*) FROM membership JOIN song ON song.n = membership.song
@@ -84,7 +94,8 @@ fn source_lines(conn: &Connection, library: &str) -> Result<Vec<SourceLine>, Sto
             name,
             counts,
             last_sync,
-            being_listed,
+            being_listed: listed.is_some(),
+            listed,
         });
     }
     Ok(lines)
@@ -192,17 +203,41 @@ fn finished(conn: &Connection, kind: &str, now: u64) -> Result<Finished, StoreEr
 
 /// The notices, oldest first.
 fn notices(conn: &Connection) -> Result<Vec<Notice>, StoreError> {
-    let mut query = conn.prepare("SELECT n, message, advice FROM notice ORDER BY n")?;
+    let mut query = conn.prepare("SELECT n, kind, message, advice FROM notice ORDER BY n")?;
     let rows = query.query_map([], |row| {
         Ok(Notice {
             id: unsigned(row, 0)?,
+            kind: notice_kind_of_text(&row.get::<_, String>(1)?),
             info: ErrorInfo {
-                message: row.get(1)?,
-                advice: row.get(2)?,
+                message: row.get(2)?,
+                advice: row.get(3)?,
             },
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// How far the sync out that runs has got: its row, with the songs in hand read from the store.
+fn sync_out(conn: &Connection) -> Result<Option<SyncOutProgress>, StoreError> {
+    let Some(row) = session::sync_out_row(conn)? else {
+        return Ok(None);
+    };
+    let mut query = conn.prepare("SELECT wanted FROM song WHERE uid = ?1")?;
+    let mut in_hand = Vec::new();
+    for uid in &row.in_hand {
+        if let Some(text) = query
+            .query_map([uid], |found| found.get::<_, String>(0))?
+            .next()
+        {
+            in_hand.push(toml::from_str(&text?)?);
+        }
+    }
+    Ok(Some(SyncOutProgress {
+        destination: DestinationId(row.destination),
+        done: row.done,
+        total: row.total,
+        in_hand,
+    }))
 }
 
 /// The songs of the open Review or attention list.
@@ -259,11 +294,13 @@ impl Store {
                     genres,
                     in_hand: genre_in_hand(conn, &key)?,
                     finished: finished(conn, "genre", now)?,
+                    reading: session.running.reading_library,
                 },
                 destinations: DestinationsCard {
                     lines: lines.into(),
                     waiting_for_genre: genres.waiting,
-                    sync_out_running: session.sync_out_running,
+                    sync_out_running: session.running.sync_out,
+                    sync_out: sync_out(conn)?,
                     finished: finished(conn, "written", now)?,
                 },
                 tools: session.tools,
@@ -271,7 +308,7 @@ impl Store {
                 destinations_form: session.destinations_form,
                 songs_open: songs_open(conn, &key, session.songs_open)?,
                 eject: session.eject,
-                ejecting: session.ejecting,
+                ejecting: session.running.ejecting,
                 notices: notices(conn)?,
             })
         })

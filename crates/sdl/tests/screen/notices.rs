@@ -11,6 +11,7 @@ use crate::support::{app_with, draw, shows};
 fn notice(id: u64, message: &str, advice: &str) -> Notice {
     Notice {
         id,
+        kind: sdl_core::NoticeKind::Problem,
         info: ErrorInfo {
             message: message.to_owned(),
             advice: advice.to_owned(),
@@ -191,5 +192,39 @@ fn closing_a_notice_hides_only_that_numbered_notice() -> Test {
         close(&mut app, 3)?,
         vec![Cmd::Send(Command::DismissNotice(2))]
     );
+    Ok(())
+}
+
+#[test]
+fn a_notice_is_titled_by_its_kind_and_says_how_many_wait() -> Test {
+    let of = |id, kind| Notice {
+        kind,
+        ..notice(id, "Something", "Do this.")
+    };
+    let state = State {
+        notices: vec![
+            of(1, sdl_core::NoticeKind::RateLimit),
+            of(2, sdl_core::NoticeKind::Skipped),
+            of(3, sdl_core::NoticeKind::Problem),
+        ],
+        ..State::default()
+    };
+    let start = Instant::now();
+    let mut app = app_with(120, 30, State::default());
+    let _ = arrive(&mut app, state, start);
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Spotify rate limit · 1 of 3"), "{lines:#?}");
+    let close = |app: &mut App| {
+        app.update(
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            start,
+        )
+    };
+    let _ = close(&mut app);
+    assert!(shows(&draw(&mut app)?, "Some entries skipped · 1 of 2"));
+    let _ = close(&mut app);
+    let lines = draw(&mut app)?;
+    assert!(shows(&lines, "Problem"), "{lines:#?}");
+    assert!(!shows(&lines, " of "), "{lines:#?}");
     Ok(())
 }

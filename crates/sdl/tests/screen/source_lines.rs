@@ -11,6 +11,7 @@ fn line(kind: SourceKind, name: &str, counts: SourceCounts) -> SourceLine {
         counts,
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 

@@ -317,3 +317,88 @@ fn an_open_form_is_changed_in_place_and_a_closed_form_stays_closed() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn a_sync_out_says_where_it_goes_how_far_it_has_got_and_what_it_has_in_hand() -> TestResult {
+    let store = Store::open_in_memory()?;
+    store.set_session(Session::LibrariesFound(vec![OWN]))?;
+    list(&store, &OWN, &liked(), &[song("a"), song("b")])?;
+    let ids: Vec<sdl_core::SongId> = store
+        .claim(Stage::Download, 2)?
+        .into_iter()
+        .map(|claimed| claimed.id)
+        .collect();
+    let (a, b) = match ids.as_slice() {
+        [a, b] => (a.clone(), b.clone()),
+        _ => return Err("two songs".into()),
+    };
+    let out = Destination::folder(std::path::Path::new("/x/Out")).id;
+    assert_eq!(store.state(&OWN, NOW)?.destinations.sync_out, None);
+    store.begin_sync_out(&out, 2)?;
+    let progress =
+        |store: &Store| -> Result<sdl_core::SyncOutProgress, Box<dyn std::error::Error>> {
+            store
+                .state(&OWN, NOW)?
+                .destinations
+                .sync_out
+                .ok_or_else(|| "no progress".into())
+        };
+    let begun = progress(&store)?;
+    assert_eq!(
+        (begun.destination, begun.done, begun.total),
+        (out.clone(), 0, 2)
+    );
+    assert!(nothing(&begun.in_hand));
+    store.sync_out_take(&[a.clone(), b.clone()])?;
+    let titles: Vec<String> = progress(&store)?
+        .in_hand
+        .into_iter()
+        .map(|song| song.title)
+        .collect();
+    assert_eq!(titles, vec!["Song a".to_owned(), "Song b".to_owned()]);
+    // One back to wait, one settled.
+    store.sync_out_put_back(&b)?;
+    store.sync_out_settle(&a)?;
+    let later = progress(&store)?;
+    assert_eq!(later.done, 1);
+    assert!(nothing(&later.in_hand));
+    store.end_sync_out()?;
+    assert_eq!(store.state(&OWN, NOW)?.destinations.sync_out, None);
+    Ok(())
+}
+
+#[test]
+fn reading_the_library_at_start_shows_on_the_library_card() -> TestResult {
+    let store = Store::open_in_memory()?;
+    assert!(!store.state(&OWN, NOW)?.library.reading);
+    store.set_session(Session::ReadingLibrary(true))?;
+    assert!(store.state(&OWN, NOW)?.library.reading);
+    store.set_session(Session::ReadingLibrary(false))?;
+    assert!(!store.state(&OWN, NOW)?.library.reading);
+    Ok(())
+}
+
+#[test]
+fn a_notice_keeps_its_kind() -> TestResult {
+    let store = Store::open_in_memory()?;
+    let info = ErrorInfo {
+        message: "Spotify's rate limit was reached.".into(),
+        advice: "Wait 5 min, then sync again.".into(),
+    };
+    store.add_notice_of(sdl_core::NoticeKind::RateLimit, &info)?;
+    store.add_notice(&info)?;
+    let kinds: Vec<sdl_core::NoticeKind> = store
+        .state(&OWN, NOW)?
+        .notices
+        .iter()
+        .map(|notice| notice.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            sdl_core::NoticeKind::RateLimit,
+            sdl_core::NoticeKind::Problem
+        ]
+    );
+    Ok(())
+}

@@ -201,6 +201,10 @@ pub fn describe<'a>(state: &State, popup: &'a Popup) -> Option<(Description, &'a
         )),
         Popup::Library(input) => Some((super::library::describe(state, input), input)),
         Popup::Review(popup) => Some(super::review::describe(state, popup)),
-        Popup::Help { .. } | Popup::Attention { .. } | Popup::Eject(_) | Popup::Quit { .. } => None,
+        Popup::Help { .. }
+        | Popup::Attention { .. }
+        | Popup::Eject(_)
+        | Popup::Quit { .. }
+        | Popup::ApplyChoices { .. } => None,
     }
 }

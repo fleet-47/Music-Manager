@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Attention, Destination, DestinationChoice, Device, HeldSong, LibraryId, ListChoice, Notice,
-    PlanSummary, SignInState, SourceId, SourceKind, WantedSong,
+    Attention, Destination, DestinationChoice, DestinationId, Device, HeldSong, LibraryId,
+    ListChoice, Notice, PlanSummary, SignInState, SourceId, SourceKind, WantedSong,
 };
 
 /// How many minutes of finished songs the state carries ([`Finished`]).
@@ -91,6 +91,18 @@ pub struct SourceLine {
     pub last_sync: Option<u64>,
     /// Whether it is being listed now.
     pub being_listed: bool,
+    /// While it is being listed: how far the listing has got.
+    pub listed: Option<Listed>,
+}
+
+/// How far a listing has got (F4): the entries its pages have given so far, and how many the
+/// source said it has, when it said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// Entries the pages have given so far, those that could not be read among them.
+    pub entries: u64,
+    /// The entries the source has, when known before the listing.
+    pub of: Option<u64>,
 }
 
 /// The Sources card (F1).
@@ -136,6 +148,9 @@ pub struct LibraryCard {
     pub in_hand: Option<WantedSong>,
     /// The songs the genre stage settled as found lately.
     pub finished: Finished,
+    /// Whether the library's files are being read at start (F14), so its counts may still
+    /// move.
+    pub reading: bool,
 }
 
 impl LibraryCard {
@@ -195,8 +210,24 @@ pub struct DestinationsCard {
     pub waiting_for_genre: u64,
     /// Whether a sync out runs.
     pub sync_out_running: bool,
+    /// How far the sync out that runs has got, once it has begun.
+    pub sync_out: Option<SyncOutProgress>,
     /// The files sync outs wrote lately.
     pub finished: Finished,
+}
+
+/// How far a sync out has got (F10): where it goes, the files settled of the files it writes,
+/// and the songs whose files are in hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncOutProgress {
+    /// Where it goes.
+    pub destination: DestinationId,
+    /// Files settled: written, found there already, or failed.
+    pub done: u64,
+    /// Files it writes.
+    pub total: u64,
+    /// The songs whose files are being written now.
+    pub in_hand: Vec<WantedSong>,
 }
 
 /// A tool the pipeline runs (F13).

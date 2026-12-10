@@ -19,6 +19,11 @@ pub struct Hint {
     pub code: KeyCode,
     /// Whether the footer keeps it when there is no room for all.
     pub essential: bool,
+    /// Whether it only moves the keyboard: such keys are the first the footer drops.
+    pub navigation: bool,
+    /// Whether it acts on the chosen card or is needed now (pause, stop, eject, install, sync
+    /// again): the footer drops such keys after the others.
+    pub stage: bool,
 }
 
 const fn hint(key: &'static str, words: &'static str, code: KeyCode) -> Hint {
@@ -27,6 +32,19 @@ const fn hint(key: &'static str, words: &'static str, code: KeyCode) -> Hint {
         words,
         code,
         essential: false,
+        navigation: false,
+        stage: false,
+    }
+}
+
+const fn stage(key: &'static str, words: &'static str, code: KeyCode) -> Hint {
+    Hint {
+        key,
+        words,
+        code,
+        essential: false,
+        navigation: false,
+        stage: true,
     }
 }
 
@@ -36,6 +54,19 @@ const fn essential(key: &'static str, words: &'static str, code: KeyCode) -> Hin
         words,
         code,
         essential: true,
+        navigation: false,
+        stage: false,
+    }
+}
+
+const fn moving(key: &'static str, words: &'static str, code: KeyCode) -> Hint {
+    Hint {
+        key,
+        words,
+        code,
+        essential: false,
+        navigation: true,
+        stage: false,
     }
 }
 
@@ -50,20 +81,51 @@ impl App {
             Some(Popup::Quit { .. }) => vec![
                 essential("y", "quit", KeyCode::Char('y')),
                 essential("n", "keep going", KeyCode::Char('n')),
-                hint("Tab", "move", KeyCode::Tab),
+                moving("Tab", "move", KeyCode::Tab),
+            ],
+            Some(Popup::ApplyChoices { .. }) => vec![
+                essential("y", "apply", KeyCode::Char('y')),
+                essential("n", "discard", KeyCode::Char('n')),
+                hint("Esc", "back", KeyCode::Esc),
             ],
             Some(Popup::Eject(_)) => vec![
                 essential("y", "eject", KeyCode::Char('y')),
                 essential("n", "keep mounted", KeyCode::Char('n')),
-                hint("Tab", "move", KeyCode::Tab),
+                moving("Tab", "move", KeyCode::Tab),
                 hint("Enter", "answer", KeyCode::Enter),
             ],
-            Some(Popup::Attention { .. } | Popup::Help { .. }) => vec![
-                hint("↑↓", "scroll", KeyCode::Down),
+            Some(Popup::Attention { .. }) => vec![
+                moving("↑↓", "song", KeyCode::Down),
+                hint("Enter", "review", KeyCode::Enter),
                 essential("Esc", "close", KeyCode::Esc),
             ],
+            Some(Popup::Help { .. }) => vec![
+                moving("↑↓", "scroll", KeyCode::Down),
+                essential("Esc", "close", KeyCode::Esc),
+            ],
+            Some(Popup::Review(review)) if review.detail.is_some() => vec![
+                hint("1-5", "pick", KeyCode::Char('1')),
+                hint("l", "later", KeyCode::Char('l')),
+                hint("n", "never", KeyCode::Char('n')),
+                hint("o", "open", KeyCode::Char('o')),
+                moving("Tab", "next field", KeyCode::Tab),
+                hint("Enter", "done", KeyCode::Enter),
+                essential("Esc", "back", KeyCode::Esc),
+            ],
+            Some(Popup::Review(_)) => vec![
+                moving("↑↓", "song", KeyCode::Down),
+                hint("Enter", "open", KeyCode::Enter),
+                moving("Tab", "next field", KeyCode::Tab),
+                essential("Esc", "close", KeyCode::Esc),
+            ],
+            Some(Popup::Sources(_) | Popup::Destinations(_)) => vec![
+                moving("Tab", "next field", KeyCode::Tab),
+                hint("Space", "tick", KeyCode::Char(' ')),
+                hint("Enter", "start", KeyCode::Enter),
+                essential("Esc", "cancel", KeyCode::Esc),
+            ],
             Some(_) => vec![
-                hint("Tab", "next field", KeyCode::Tab),
+                moving("Tab", "next field", KeyCode::Tab),
                 hint("Enter", "continue", KeyCode::Enter),
                 essential("Esc", "cancel", KeyCode::Esc),
             ],
@@ -73,31 +135,39 @@ impl App {
 
     fn main_hints(&self) -> Vec<Hint> {
         let state = &self.state;
+        let enter = match self.chosen {
+            Card::Sources => "sync",
+            Card::Library => "choose",
+            Card::Destinations => "send",
+        };
         let mut hints = vec![
-            hint("←→", "stage", KeyCode::Right),
-            hint("↑↓", "line", KeyCode::Down),
-            hint("Enter", "open", KeyCode::Enter),
+            moving("←→", "stage", KeyCode::Right),
+            moving("↑↓", "line", KeyCode::Down),
+            hint("Enter", enter, KeyCode::Enter),
             hint("p", "paste link", KeyCode::Char('p')),
             hint("r", "review", KeyCode::Char('r')),
             hint("l", "library", KeyCode::Char('l')),
         ];
         match self.chosen {
             Card::Sources if state.sources.downloads_paused => {
-                hints.push(hint("s", "resume", KeyCode::Char('s')));
+                hints.push(stage("s", "resume", KeyCode::Char('s')));
             }
-            Card::Sources => hints.push(hint("s", "pause", KeyCode::Char('s'))),
+            Card::Sources => hints.push(stage("s", "pause", KeyCode::Char('s'))),
             Card::Destinations if state.destinations.sync_out_running => {
-                hints.push(hint("s", "stop", KeyCode::Char('s')));
+                hints.push(stage("s", "stop", KeyCode::Char('s')));
             }
             Card::Library | Card::Destinations => {}
         }
         hints.push(hint("g", "genres", KeyCode::Char('g')));
         hints.push(hint("a", "attention", KeyCode::Char('a')));
         if self.can_eject() {
-            hints.push(hint("e", "eject", KeyCode::Char('e')));
+            hints.push(stage("e", "eject", KeyCode::Char('e')));
         }
-        if !state.tools.missing.is_empty() {
-            hints.push(hint("i", "install", KeyCode::Char('i')));
+        if self.chosen == Card::Sources && !state.sources.lines.is_empty() {
+            hints.push(stage("u", "sync again", KeyCode::Char('u')));
+        }
+        if !state.tools.missing.is_empty() && !state.tools.installing {
+            hints.push(stage("i", "install", KeyCode::Char('i')));
         }
         hints.push(essential("?", "help", KeyCode::Char('?')));
         hints.push(essential("q", "quit", KeyCode::Char('q')));
@@ -124,6 +194,7 @@ pub const HELP: &[Section] = &[
             ("← → Tab", "choose a card"),
             ("↑ ↓", "choose a line in the card"),
             ("Enter", "open the card's form"),
+            ("u", "sync the sources ticked before again"),
             ("p", "paste links"),
             ("r", "review held songs"),
             ("l", "choose the library"),
@@ -146,6 +217,10 @@ pub const HELP: &[Section] = &[
             ("Enter", "continue"),
             ("Esc", "clear a filter, or cancel"),
             ("o", "in Review, open the candidate in the browser"),
+            (
+                "1-5  l  n",
+                "in a Review song, pick a candidate, later, never",
+            ),
         ],
     },
     Section {
@@ -153,6 +228,7 @@ pub const HELP: &[Section] = &[
         glyphs: false,
         entries: &[
             ("y  n", "answer a question"),
+            ("Enter", "on a held song in the attention list, review it"),
             ("Tab  ← →", "move between the answers"),
             ("Enter", "press the focused answer, or close"),
             ("↑ ↓ PgUp PgDn", "scroll a long list"),

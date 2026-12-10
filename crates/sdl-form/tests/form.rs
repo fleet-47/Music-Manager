@@ -106,7 +106,7 @@ fn draw(
 }
 
 #[test]
-fn render_draws_title_fields_notes_summary_what_is_missing_busy_line_and_buttons() -> TestResult {
+fn render_draws_fields_notes_summary_what_is_missing_busy_line_and_buttons() -> TestResult {
     let description = Description::new("Add a link")
         .notes(vec![
             "Paste one link or several, separated by spaces or line breaks.".to_owned(),
@@ -119,7 +119,9 @@ fn render_draws_title_fields_notes_summary_what_is_missing_busy_line_and_buttons
 
     let drawn = draw(&description, &input, 40, 14)?;
 
-    assert_eq!(drawn.row_of("Add a link"), Some(0));
+    // The title is the frame's: the note comes first.
+    assert!(!drawn.shows("Add a link"), "{}", drawn.text());
+    assert_eq!(drawn.row_of("Paste one link"), Some(0));
     // The note is longer than 40 columns: it wraps over two rows and no word is cut.
     let first = drawn.row_of("Paste one link");
     let last = drawn.row_of("line breaks.");
@@ -150,6 +152,13 @@ fn render_draws_title_fields_notes_summary_what_is_missing_busy_line_and_buttons
             .is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
     );
     assert!(!drawn.shows("3 new of 10"));
+    // A busy form with no fields, drawn at the size it asks for, shows its busy line.
+    let waiting = Description::new("Sources")
+        .busy("Checking your sign-in")
+        .may_continue(false);
+    let rows = sdl_form::size(&waiting, &input, 40).height;
+    let drawn = draw(&waiting, &input, 40, rows)?;
+    assert!(drawn.shows("Checking your sign-in"), "{}", drawn.text());
     Ok(())
 }
 
@@ -734,4 +743,106 @@ fn the_wheel_over_a_field_that_is_not_a_list_leaves_the_focus_alone() -> TestRes
         }
     }
     Ok(())
+}
+
+#[test]
+fn the_highlighted_row_of_a_list_has_a_lead_mark_not_only_a_background() -> TestResult {
+    let description = Description::new("Lists")
+        .field(Field::ticks("lists", "Playlists").options(items(3)))
+        .field(
+            Field::list("held", "Held")
+                .options(vec![Choice::new("0", "Song A"), Choice::new("1", "Song B")]),
+        );
+    let mut input = Input::new();
+    let drawn = draw(&description, &input, 40, 30)?;
+    assert!(drawn.shows("› [ ] Item 0"), "{}", drawn.text());
+    assert!(drawn.shows("  [ ] Item 1"), "{}", drawn.text());
+    assert!(!drawn.shows("› [ ] Item 1"), "{}", drawn.text());
+    input.set_focus(Focus::Field("held"));
+    let _ = update(&description, &mut input, press(KeyCode::Down));
+    let drawn = draw(&description, &input, 40, 30)?;
+    assert!(drawn.shows("› Song B"), "{}", drawn.text());
+    assert!(!drawn.shows("› Song A"), "{}", drawn.text());
+    Ok(())
+}
+
+#[test]
+fn the_title_is_left_to_the_frame_around_the_form() -> TestResult {
+    let description = Description::new("Add a link").field(Field::text("link", "Link"));
+    let drawn = draw(&description, &Input::new(), 40, 10)?;
+    assert!(!drawn.shows("Add a link"), "{}", drawn.text());
+    assert_eq!(drawn.row_of("Link"), Some(0), "{}", drawn.text());
+    Ok(())
+}
+
+#[test]
+fn a_disabled_button_with_the_focus_is_dim_with_the_focus_mark_and_not_filled() -> TestResult {
+    use ratatui::buffer::Buffer;
+    use ratatui::style::{Color, Style};
+
+    let description = Description::new("Sources")
+        .field(Field::text("link", "Link"))
+        .may_continue(false);
+    let style = FormStyle {
+        button: Style::new().bg(Color::Magenta),
+        secondary: Style::new().fg(Color::Gray),
+        ..FormStyle::default()
+    };
+    let mut input = Input::new();
+    input.set_focus(Focus::Primary);
+    let area = Rect::new(0, 0, 50, 10);
+    let mut buf = Buffer::empty(area);
+    let hits = render(&description, &input, area, &mut buf, &style);
+    let at = hits.area_of(&Target::Primary).ok_or("button not drawn")?;
+    let cell = buf.cell((at.x, at.y)).ok_or("no cell")?;
+    assert_ne!(cell.style().bg, Some(Color::Magenta));
+    assert_eq!(cell.style().fg, Some(Color::Gray));
+    let mark = buf
+        .cell((at.x.saturating_sub(2), at.y))
+        .map(ratatui::buffer::Cell::symbol);
+    assert_eq!(mark, Some("›"));
+    Ok(())
+}
+
+#[test]
+fn a_description_may_give_its_lists_more_rows_and_the_form_more_width() -> TestResult {
+    let description = Description::new("Lists")
+        .field(Field::list("held", "Held").options(items(20)))
+        .list_rows(12);
+    let mut input = Input::new();
+    let drawn = draw(&description, &input, 40, 40)?;
+    assert!(
+        shows_item(&drawn, 11) && !shows_item(&drawn, 12),
+        "{}",
+        drawn.text()
+    );
+    // Paging moves by the rows shown, and the highlight stays in view.
+    let _ = update(&description, &mut input, press(KeyCode::PageDown));
+    let _ = update(&description, &mut input, press(KeyCode::PageDown));
+    let drawn = draw(&description, &input, 40, 40)?;
+    assert!(drawn.shows("› Item 19"), "{}", drawn.text());
+    // The form asks for more width on a wide terminal, never more than it is given.
+    let narrow = sdl_form::size(&description, &input, 60).width;
+    let wide = sdl_form::size(&description, &input, 150).width;
+    assert!(narrow <= 60 && wide > 64 && wide <= 150, "{narrow} {wide}");
+    Ok(())
+}
+
+#[test]
+fn fitting_shares_the_rows_to_spare_between_the_lists() {
+    let description = Description::new("Lists")
+        .field(Field::ticks("a", "A").options(items(40)))
+        .field(Field::list("b", "B").options(items(40)));
+    let input = Input::new();
+    let before = sdl_form::size(&description, &input, 60).height;
+    // Ten rows to spare: five more each.
+    let fitted = sdl_form::fit_lists(
+        description.clone(),
+        &input,
+        ratatui::layout::Size::new(60, before + 10),
+    );
+    assert_eq!(fitted.list_rows, sdl_form::LIST_ROWS + 5);
+    // No room to spare: as it was.
+    let fitted = sdl_form::fit_lists(description, &input, ratatui::layout::Size::new(60, 10));
+    assert_eq!(fitted.list_rows, sdl_form::LIST_ROWS);
 }

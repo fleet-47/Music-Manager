@@ -75,9 +75,19 @@ impl Queue for SyncQueue {
     type Outcome = Written;
 
     fn claim(&self, how_many: usize) -> Result<Vec<SyncFile>, ErrorInfo> {
-        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let take = how_many.min(progress.waiting.len());
-        Ok(progress.waiting.drain(..take).collect())
+        let taken: Vec<SyncFile> = {
+            let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+            let take = how_many.min(progress.waiting.len());
+            progress.waiting.drain(..take).collect()
+        };
+        if !taken.is_empty() {
+            let songs: Vec<SongId> = taken.iter().map(|file| file.song().clone()).collect();
+            self.store
+                .sync_out_take(&songs)
+                .map_err(|error| failure::store(&error))?;
+            self.changed.notify_one();
+        }
+        Ok(taken)
     }
 
     fn release(&self, item: &SyncFile) {
@@ -86,6 +96,11 @@ impl Queue for SyncQueue {
             .unwrap_or_else(PoisonError::into_inner)
             .waiting
             .push_front(item.clone());
+        // The file goes back to wait; the store's progress is session state, so a failure here
+        // only leaves it showing the song in hand until the sync ends.
+        if self.store.sync_out_put_back(item.song()).is_ok() {
+            self.changed.notify_one();
+        }
     }
 
     fn settle(&self, item: &SyncFile, outcome: Written) -> Result<(), ErrorInfo> {
@@ -96,6 +111,9 @@ impl Queue for SyncQueue {
         }
         // A file that is there is recorded at once, so the destination's numbers move while the
         // sync runs and a sync that is cut off has still recorded what it wrote.
+        self.store
+            .sync_out_settle(item.song())
+            .map_err(|error| failure::store(&error))?;
         if matches!(outcome, Written::New | Written::There) {
             self.store
                 .record_holds(
@@ -109,6 +127,7 @@ impl Queue for SyncQueue {
                 .map_err(|error| failure::store(&error))?;
             self.changed.notify_one();
         }
+        self.changed.notify_one();
         let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
             Written::New => progress.written.push(item.song().clone()),
@@ -153,6 +172,8 @@ pub(crate) async fn run_sync(args: SyncOutArgs, stop: watch::Receiver<bool>) -> 
         queue.done.notify_one();
     }
     let mut notices: Vec<ErrorInfo> = Vec::new();
+    notices.extend(begin(&args.store, &args.destination, files_total(&sync)).await);
+    args.changed.notify_one();
     notices.extend(
         remember(
             &args.store,
@@ -247,6 +268,7 @@ async fn record_end(store: &Store, destination: &Destination, end: Ending) -> Op
         } else {
             Holds::Scanned
         };
+        store.end_sync_out()?;
         store.record_holds(
             &destination.id,
             &end.library,
@@ -264,6 +286,22 @@ async fn record_end(store: &Store, destination: &Destination, end: Ending) -> Op
     })
     .await;
     match recorded {
+        Ok(Err(error)) => Some(failure::store(&error)),
+        _ => None,
+    }
+}
+
+/// The files the sync writes.
+fn files_total(sync: &DestinationSync) -> u64 {
+    u64::try_from(sync.files().len()).unwrap_or(u64::MAX)
+}
+
+/// The sync's progress begins: where it goes and the files it writes. What went wrong is
+/// answered.
+async fn begin(store: &Store, destination: &Destination, total: u64) -> Option<ErrorInfo> {
+    let (store, id) = (store.clone(), destination.id.clone());
+    let begun = tokio::task::spawn_blocking(move || store.begin_sync_out(&id, total)).await;
+    match begun {
         Ok(Err(error)) => Some(failure::store(&error)),
         _ => None,
     }

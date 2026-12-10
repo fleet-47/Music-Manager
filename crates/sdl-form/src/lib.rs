@@ -12,8 +12,8 @@
 //! read:    input.text(key), input.chosen(key), input.ticked(key), input.flag(key)
 //! ```
 //!
-//! Fixed heights: a list shows [`LIST_ROWS`] rows and scrolls inside them; an open dropdown shows
-//! at most eight. So [`size`] and [`render`] are functions of the description and input alone.
+//! Fixed heights: a list shows [`LIST_ROWS`] rows (or the rows its description gives) and scrolls
+//! inside them; an open dropdown shows at most eight. So [`size`] and [`render`] are functions of the description and input alone.
 
 mod draw;
 mod field;
@@ -23,7 +23,7 @@ mod input;
 mod rows;
 mod update;
 
-pub use draw::{FormStyle, render, size};
+pub use draw::{FormStyle, fit_lists, render, size};
 pub use field::{Choice, Description, Field, Key, Part};
 pub use hits::{HitMap, Target};
 pub use input::{Focus, Input};

@@ -23,6 +23,34 @@ pub use forms::describe;
 pub use popup::{
     DestinationsPopup, EJECT_COUNTDOWN, EjectPopup, Popup, ReviewDetail, ReviewPopup, SourcesPopup,
 };
+pub use review::{choices_words, to_apply};
+
+/// The tools' names, `yt-dlp, deno`.
+fn tool_names(tools: &[Tool]) -> String {
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| match tool {
+            Tool::YtDlp => "yt-dlp",
+            Tool::Ffmpeg => "ffmpeg",
+            Tool::Deno => "deno",
+        })
+        .collect();
+    names.join(", ")
+}
+
+/// Whether `card`'s stage has work in hand in `state`: downloads or a listing, the genre stage,
+/// a sync out.
+#[must_use]
+pub fn runs(state: &State, card: Card) -> bool {
+    match card {
+        Card::Sources => {
+            !state.sources.in_hand.is_empty()
+                || state.sources.lines.iter().any(|line| line.being_listed)
+        }
+        Card::Library => state.library.in_hand.is_some() || state.library.reading,
+        Card::Destinations => state.destinations.sync_out_running,
+    }
+}
 
 /// The three stage cards, left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +157,12 @@ pub struct App {
     pub animations: bool,
     /// The time at the last message.
     pub now: Instant,
-    /// Spinner step: advances once for each new song the genre stage takes in hand.
-    pub spin: usize,
+    /// When the app started: the spinner's frame is the time since, in steps.
+    pub started: Instant,
+    /// The player the app last asked to eject, to name it while the eject runs.
+    pub ejecting: Option<String>,
+    /// The cards whose stage stopped running with the last state, for the screen to flash.
+    pub ended: Vec<Card>,
     /// Whether an effect is playing; written by the screen after each draw.
     pub animating: bool,
     /// The chosen card.
@@ -161,7 +193,9 @@ impl App {
             size,
             animations,
             now: Instant::now(),
-            spin: 0,
+            started: Instant::now(),
+            ejecting: None,
+            ended: Vec::new(),
             animating: false,
             chosen: Card::Sources,
             source: None,
@@ -183,8 +217,11 @@ impl App {
                 Vec::new()
             }
             Msg::State(state) => {
-                if state.library.in_hand != self.state.library.in_hand {
-                    self.spin = self.spin.wrapping_add(1);
+                for card in [Card::Sources, Card::Library, Card::Destinations] {
+                    if runs(&self.state, card) && !runs(&state, card) && !self.ended.contains(&card)
+                    {
+                        self.ended.push(card);
+                    }
                 }
                 self.state = *state;
                 let held = &self.state.notices;
@@ -202,6 +239,24 @@ impl App {
         };
         commands.extend(self.tick());
         commands
+    }
+
+    /// The spinner's frame now: it steps every [`crate::wake::SPINNER`] since the app started,
+    /// so every spinner on screen moves together and only while something is drawn.
+    #[must_use]
+    pub fn spinner(&self) -> &'static str {
+        let step = self
+            .now
+            .saturating_duration_since(self.started)
+            .as_millis()
+            .checked_div(crate::wake::SPINNER.as_millis())
+            .unwrap_or(0);
+        sdl_form::spinner(usize::try_from(step).unwrap_or(0))
+    }
+
+    /// The cards whose stage stopped running since this was last asked.
+    pub fn take_ended(&mut self) -> Vec<Card> {
+        std::mem::take(&mut self.ended)
     }
 
     /// The line of the Destinations card the keyboard is on: the one it moved to, else at start
@@ -231,6 +286,13 @@ impl App {
     #[must_use]
     pub fn tools_banner(&self) -> Option<String> {
         let tools = &self.state.tools;
+        if tools.installing {
+            return Some(format!(
+                "{} Installing {} with mise…",
+                self.spinner(),
+                tool_names(&tools.missing)
+            ));
+        }
         match &tools.install {
             Some(InstallOutcome::NotOnPathYet) => {
                 return Some(
@@ -243,18 +305,9 @@ impl App {
         if tools.missing.is_empty() {
             return None;
         }
-        let names: Vec<&str> = tools
-            .missing
-            .iter()
-            .map(|tool| match tool {
-                Tool::YtDlp => "yt-dlp",
-                Tool::Ffmpeg => "ffmpeg",
-                Tool::Deno => "deno",
-            })
-            .collect();
         Some(format!(
             "{} not found on PATH. Press i to install with mise.",
-            names.join(", ")
+            tool_names(&tools.missing)
         ))
     }
 

@@ -35,21 +35,27 @@ fn source(name: &str) -> SourceLine {
         counts: SourceCounts::default(),
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 
 /// Whether the keyboard is on the line of `name`: a `›` two columns before its glyph.
 fn marked(lines: &[String], name: &str) -> Result<bool, String> {
     // Below the border, where marks are.
-    let row = lines
-        .iter()
-        .skip(1)
-        .position(|line| line.contains(name))
-        .map(|at| at.saturating_add(1))
-        .ok_or_else(|| format!("no row for {name}: {lines:#?}"))?;
-    let at = *columns_of(lines, row, name)
-        .first()
-        .ok_or_else(|| format!("no column for {name}"))?;
+    // A line's name follows its kind glyph; the headline also names a destination.
+    let (row, at) = (1..lines.len())
+        .find_map(|row| {
+            columns_of(lines, row, name)
+                .into_iter()
+                .find(|at| {
+                    lines[row]
+                        .chars()
+                        .nth(at.saturating_sub(2))
+                        .is_some_and(|c| "●○▸≣♥▶↗⇤".contains(c))
+                })
+                .map(|at| (row, at))
+        })
+        .ok_or_else(|| format!("no line for {name}: {lines:#?}"))?;
     let before: Vec<char> = lines[row].chars().take(at).collect();
     Ok(before.iter().rev().nth(3) == Some(&'›'))
 }

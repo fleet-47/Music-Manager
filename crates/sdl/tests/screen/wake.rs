@@ -105,6 +105,7 @@ fn the_loop_wakes_only_while_something_changes_on_its_own() -> Test {
                 counts: SourceCounts::default(),
                 last_sync: None,
                 being_listed: true,
+                listed: None,
             }]
             .into(),
             ..SourcesCard::default()
@@ -131,7 +132,14 @@ fn the_loop_wakes_only_while_something_changes_on_its_own() -> Test {
     };
     assert_eq!(hundredth(&app_with(120, 30, genres)), None);
     // A form that is busy: the Destinations form while its plan is worked out.
-    let mut app = app_with(120, 30, State::default());
+    let mut app = app_with(
+        120,
+        30,
+        State {
+            destinations_form: None,
+            ..planning(None)
+        },
+    );
     let _ = press(&mut app, KeyCode::Right);
     let _ = press(&mut app, KeyCode::Right);
     let _ = press(&mut app, KeyCode::Enter);

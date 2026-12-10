@@ -4,7 +4,7 @@
 use futures::StreamExt as _;
 use sdl_core::{
     Claimed, Config, ErrorInfo, Format, ImportChoice, LIKED_SONGS_ID, LIKED_SONGS_NAME, Library,
-    LibraryId, ListChoice, Pages, Place, Source, SourceId, SourceKind,
+    LibraryId, ListChoice, NoticeKind, Pages, Place, Source, SourceId, SourceKind,
 };
 use sdl_library::playlists;
 use sdl_spotify::SpotifyError;
@@ -62,7 +62,12 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
     // Starting a sync saves the ticks of the listed sources: those not ticked are unticked.
     {
         let (store, library, ticked) = (ctx.store.clone(), library.clone(), sources.clone());
-        match tokio::task::spawn_blocking(move || store.set_ticks(&library, &ticked)).await {
+        // Held songs are searched for again at every sync (F3).
+        let saved = tokio::task::spawn_blocking(move || {
+            store.set_ticks(&library, &ticked)?;
+            store.try_held_again(&library)
+        });
+        match saved.await {
             Ok(Ok(())) => ctx.touch(),
             Ok(Err(error)) => return ctx.notice(&failure::store(&error)),
             Err(_) => return,
@@ -71,6 +76,11 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
     let mut unreadable = 0_usize;
     let mut rate_limited = false;
     for source in sources {
+        // The entries the Sources form said the list has, when it said (F4).
+        let expected = offered
+            .iter()
+            .find(|list| list.id == source.id.0)
+            .and_then(|list| u64::try_from(list.count).ok());
         let pages = match pages_of(ctx, &library, &source).await {
             Ok(pages) => pages,
             Err(info) => {
@@ -78,7 +88,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
                 continue;
             }
         };
-        let listed = list(ctx, &library, &source, pages).await;
+        let listed = list(ctx, &library, &source, pages, expected).await;
         unreadable = unreadable.saturating_add(listed.unreadable);
         if listed.rate_limited {
             rate_limited = true;
@@ -93,7 +103,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
         }
     }
     if unreadable > 0 {
-        ctx.notice(&unreadable_notice(unreadable));
+        ctx.notice_of(NoticeKind::Skipped, &unreadable_notice(unreadable));
     }
     crate::runner::report_keychain(ctx);
 }
@@ -128,7 +138,7 @@ async fn import_source(
     let pages = ctx
         .outside
         .import_pages(choice.player, choice.folders, keys);
-    Ok(list(ctx, library, &source, pages).await)
+    Ok(list(ctx, library, &source, pages, None).await)
 }
 
 /// The notice for entries a source could not read (F4).
@@ -200,7 +210,7 @@ pub(crate) async fn add_links(ctx: &Ctx, links: &[String]) {
         }
     }
     if unreadable > 0 {
-        ctx.notice(&unreadable_notice(unreadable));
+        ctx.notice_of(NoticeKind::Skipped, &unreadable_notice(unreadable));
     }
 }
 
@@ -233,7 +243,7 @@ async fn add_link(ctx: &Ctx, library: &LibraryId, url: &str) -> Result<Listed, E
             address: None,
         },
     };
-    Ok(list(ctx, library, &source, linked.pages).await)
+    Ok(list(ctx, library, &source, linked.pages, None).await)
 }
 
 /// How one source's listing ended.
@@ -249,9 +259,16 @@ fn is_rate_limit(info: &ErrorInfo) -> bool {
     info.message == ErrorInfo::from(SpotifyError::RateLimited { retry_after: None }).message
 }
 
-/// One source's listing: begin, each page as it arrives, finish.
-async fn list(ctx: &Ctx, library: &LibraryId, source: &Source, mut pages: Pages) -> Listed {
-    let mut listing = match ctx.store.begin_listing(library, source) {
+/// One source's listing: begin (with the entries the source has, when known), each page as it
+/// arrives, finish.
+async fn list(
+    ctx: &Ctx,
+    library: &LibraryId,
+    source: &Source,
+    mut pages: Pages,
+    expected: Option<u64>,
+) -> Listed {
+    let mut listing = match ctx.store.begin_listing_of(library, source, expected) {
         Ok(listing) => listing,
         Err(error) => {
             ctx.notice(&failure::store(&error));
@@ -269,10 +286,16 @@ async fn list(ctx: &Ctx, library: &LibraryId, source: &Source, mut pages: Pages)
             Err(info) => {
                 // The listing is dropped unfinished: it keeps what it added and drops nothing.
                 drop(listing);
-                ctx.notice(&info);
+                let rate_limited = is_rate_limit(&info);
+                let kind = if rate_limited {
+                    NoticeKind::RateLimit
+                } else {
+                    NoticeKind::Problem
+                };
+                ctx.notice_of(kind, &info);
                 return Listed {
                     unreadable,
-                    rate_limited: is_rate_limit(&info),
+                    rate_limited,
                 };
             }
         };

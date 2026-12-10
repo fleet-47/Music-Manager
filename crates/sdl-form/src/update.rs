@@ -14,7 +14,7 @@ use crate::field::{Choice, Field, Kind};
 use crate::input::Slot;
 use crate::input::stops;
 use crate::rows;
-use crate::{Description, Focus, HitMap, Input, Key, LIST_ROWS, Target};
+use crate::{Description, Focus, HitMap, Input, Key, Target};
 
 /// One event for [`update`].
 #[derive(Debug, Clone, Copy)]
@@ -137,7 +137,7 @@ fn field_key(description: &Description, input: &mut Input, key: Key, event: KeyE
             _ => Reaction::Ignored,
         },
         Kind::Ticks if event.code == KeyCode::Char(' ') => tick_at_cursor(field, input),
-        Kind::Ticks | Kind::List => list_key(field, input, event, step),
+        Kind::Ticks | Kind::List => list_key(field, input, event, step, description.list_rows),
     }
 }
 
@@ -193,13 +193,19 @@ fn activate(field: &Field, slot: &Slot, row: usize) -> Reaction {
 
 /// Up, Down, paging and typing in a list: the filter is a text box, and typing in it returns
 /// the highlight to the best match.
-fn list_key(field: &Field, input: &mut Input, event: KeyEvent, step: Option<isize>) -> Reaction {
+fn list_key(
+    field: &Field,
+    input: &mut Input,
+    event: KeyEvent,
+    step: Option<isize>,
+    shown: u16,
+) -> Reaction {
     let slot = input.slot_mut(field.key);
-    let page = isize::try_from(LIST_ROWS).unwrap_or(6);
+    let page = isize::try_from(shown).unwrap_or(6);
     match (event.code, step) {
-        (_, Some(step)) => rows::step(field, slot, step),
-        (KeyCode::PageUp, _) => rows::step(field, slot, page.saturating_neg()),
-        (KeyCode::PageDown, _) => rows::step(field, slot, page),
+        (_, Some(step)) => rows::step(field, slot, step, shown),
+        (KeyCode::PageUp, _) => rows::step(field, slot, page.saturating_neg(), shown),
+        (KeyCode::PageDown, _) => rows::step(field, slot, page, shown),
         _ => {
             let before = slot.filter.value().to_owned();
             return match to_input_request(&Event::Key(event)) {
@@ -560,7 +566,7 @@ fn wheel(
                 let slot = input.slot_mut(field.key);
                 let most = rows::listed(field, slot)
                     .len()
-                    .saturating_sub(usize::from(LIST_ROWS));
+                    .saturating_sub(usize::from(description.list_rows));
                 slot.offset = slot.offset.saturating_add_signed(delta).min(most);
                 return Reaction::Handled;
             }
@@ -596,7 +602,7 @@ fn drag(
     if !matches!(field.kind, Kind::Ticks | Kind::List) {
         return Reaction::Ignored;
     }
-    let bar = rows::scrollbar(field, &input.slot(key));
+    let bar = rows::scrollbar(field, &input.slot(key), description.list_rows);
     match bar.handle_mouse_event(area, event, &mut input.drag) {
         Some(ScrollCommand::SetOffset(offset)) => {
             input.slot_mut(key).offset = offset;

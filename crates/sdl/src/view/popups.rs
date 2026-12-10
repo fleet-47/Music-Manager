@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Position, Rect, Size};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, StatefulWidget, Widget, Wrap};
-use sdl_core::{AttentionKind, SongList, State};
+use sdl_core::{AttentionKind, NoticeKind, SongList, State};
 use sdl_form::{Description, HitMap, Input, Target};
 use tui_popup::{KnownSizeWrapper, Popup as Chrome};
 use tui_scrollbar::{ScrollBar, ScrollLengths};
@@ -54,10 +54,22 @@ struct Content {
     clickable: bool,
 }
 
-fn attention_content(state: &State, theme: Theme) -> Content {
+/// The attention list: each song with its glyph, the one the keyboard is on (`at`) marked, and
+/// why it is there; a failed song also says it is tried again. While the songs have not arrived
+/// it says it is loading, with the spinner frame `spin`.
+fn attention_content(state: &State, at: usize, spin: &str, theme: Theme) -> Content {
     let songs = match &state.songs_open {
         Some(SongList::Attention(songs)) => songs.to_vec(),
-        _ => Vec::new(),
+        _ => {
+            return Content {
+                title: "Attention".to_owned(),
+                blocks: vec![vec![Line::styled(
+                    format!("{spin} Loading"),
+                    theme.secondary(),
+                )]],
+                clickable: false,
+            };
+        }
     };
     let clickable = !songs.is_empty();
     let blocks = if songs.is_empty() {
@@ -68,7 +80,8 @@ fn attention_content(state: &State, theme: Theme) -> Content {
     } else {
         songs
             .into_iter()
-            .map(|song| {
+            .enumerate()
+            .map(|(index, song)| {
                 let (mark, style) = match song.kind {
                     AttentionKind::Held => (glyph::HELD, theme.attention()),
                     AttentionKind::Failed => (glyph::FAILED, theme.failed()),
@@ -78,9 +91,20 @@ fn attention_content(state: &State, theme: Theme) -> Content {
                 } else {
                     format!("{mark} {} · {}", song.title, song.artist)
                 };
+                let lead = if index == at {
+                    Span::styled("› ", theme.emphasis())
+                } else {
+                    Span::raw("  ")
+                };
+                let reason = match song.kind {
+                    AttentionKind::Failed => {
+                        format!("{} It is tried again at the next sync.", song.reason)
+                    }
+                    AttentionKind::Held => song.reason,
+                };
                 vec![
-                    Line::styled(who, style),
-                    Line::styled(song.reason, theme.secondary()),
+                    Line::from(vec![lead, Span::styled(who, style)]),
+                    Line::styled(format!("  {reason}"), theme.secondary()),
                     Line::default(),
                 ]
             })
@@ -122,10 +146,10 @@ fn help_content(theme: Theme) -> Content {
     }
 }
 
-fn content_of(state: &State, popup: &Popup, theme: Theme) -> Option<Content> {
+fn content_of(state: &State, popup: &Popup, spin: &str, theme: Theme) -> Option<Content> {
     match popup {
         Popup::Help { .. } => Some(help_content(theme)),
-        Popup::Attention { .. } => Some(attention_content(state, theme)),
+        Popup::Attention { at, .. } => Some(attention_content(state, *at, spin, theme)),
         _ => None,
     }
 }
@@ -164,7 +188,7 @@ fn extent_of(content: &Content, area: Size) -> Extent {
 /// The extent of a scrolling popup on a terminal of `area`; `None` for any other popup.
 #[must_use]
 pub fn extent(state: &State, popup: &Popup, area: Size) -> Option<Extent> {
-    content_of(state, popup, Theme::new(false)).map(|content| extent_of(&content, area))
+    content_of(state, popup, "", Theme::new(false)).map(|content| extent_of(&content, area))
 }
 
 /// Where popups go: the screen above the footer, so the keys that work stay in view under any
@@ -234,6 +258,18 @@ fn show<W: Widget>(
     placed
 }
 
+/// `description` with its lists given the rows a terminal of `terminal` has to spare in a popup
+/// (the popup's border and the footer taken off). Drawing and the keys use the same rows.
+#[must_use]
+pub fn fitted(description: Description, input: &Input, terminal: Size) -> Description {
+    // The footer and the popup's two borders.
+    let room = Size::new(
+        terminal.width.saturating_sub(4),
+        terminal.height.saturating_sub(3),
+    );
+    sdl_form::fit_lists(description, input, room)
+}
+
 /// A form as a popup body.
 struct FormBody<'a> {
     description: &'a Description,
@@ -279,6 +315,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: Theme, hits: &mut Hits) -> Opti
             continue;
         };
         let area = room(frame);
+        let description = fitted(description, input, frame.area().as_size());
         let wanted = sdl_form::size(&description, input, area.width.saturating_sub(4));
         let width = wanted.width.min(area.width.saturating_sub(2));
         let height = wanted.height.min(area.height.saturating_sub(2));
@@ -302,12 +339,29 @@ pub fn draw(frame: &mut Frame, app: &App, theme: Theme, hits: &mut Hits) -> Opti
             top = Some(shown);
         }
     }
-    if let Some(notice) = app.notice() {
+    if let Some(shown) = app.shown_notice() {
+        let notice = &shown.info;
         let paragraphs = [notice.message.clone(), notice.advice.clone()];
+        let kind = match shown.kind {
+            NoticeKind::RateLimit => "Spotify rate limit",
+            NoticeKind::Skipped => "Some entries skipped",
+            NoticeKind::Problem => "Problem",
+        };
+        let waiting = app
+            .state
+            .notices
+            .iter()
+            .filter(|each| !app.dismissed.contains(&each.id))
+            .count();
+        let title = if waiting > 1 {
+            format!("{kind} · 1 of {waiting}")
+        } else {
+            kind.to_owned()
+        };
         top = Some(plain(
             frame,
             theme,
-            "Something went wrong",
+            &title,
             &paragraphs,
             &[Button::close()],
             Some(&mut hits.popup),
@@ -334,21 +388,28 @@ fn plain_popup(
                 Button::new("y", "Eject", PopupTarget::Yes).focused_if(*yes),
                 Button::new("n", "Keep mounted", PopupTarget::No).focused_if(!*yes),
             ];
-            Some(plain(
-                frame,
-                theme,
-                "Eject?",
-                &[
-                    format!("Eject {}?", device.name),
-                    format!(
-                        "Ejecting by itself in {} s.",
-                        question.seconds_left(app.now)
-                    ),
-                ],
-                &buttons,
-                hits,
-                stack,
-            ))
+            let mut said = vec![format!("Eject {}?", device.name)];
+            // An import from the player that has not brought all its songs in yet.
+            if let Some(queued) = app
+                .state
+                .sources
+                .lines
+                .iter()
+                .find(|line| line.id.0 == device.id())
+                .map(|line| line.counts.queued)
+                .filter(|queued| *queued > 0)
+            {
+                said.push(format!(
+                    "{} songs from {} are not in yet.",
+                    sdl_core::words::thousands(usize::try_from(queued).unwrap_or(usize::MAX)),
+                    device.name
+                ));
+            }
+            said.push(format!(
+                "Ejecting by itself in {} s.",
+                question.seconds_left(app.now)
+            ));
+            Some(plain(frame, theme, "Eject?", &said, &buttons, hits, stack))
         }
         Popup::Quit { yes } => {
             let buttons = [
@@ -368,8 +429,32 @@ fn plain_popup(
                 stack,
             ))
         }
-        Popup::Attention { scroll } | Popup::Help { scroll } => {
-            let content = content_of(&app.state, popup, theme)?;
+        Popup::ApplyChoices { yes } => {
+            let buttons = [
+                Button::new("y", "Apply", PopupTarget::Yes).focused_if(*yes),
+                Button::new("n", "Discard", PopupTarget::No).focused_if(!*yes),
+            ];
+            let count = app
+                .popups
+                .iter()
+                .rev()
+                .find_map(|popup| match popup {
+                    Popup::Review(review) => Some(crate::app::to_apply(&app.state, review).len()),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            Some(plain(
+                frame,
+                theme,
+                "Review",
+                &[format!("Apply {}?", crate::app::choices_words(count))],
+                &buttons,
+                hits,
+                stack,
+            ))
+        }
+        Popup::Attention { scroll, .. } | Popup::Help { scroll } => {
+            let content = content_of(&app.state, popup, app.spinner(), theme)?;
             Some(scrolling(frame, theme, content, *scroll, hits, stack))
         }
         _ => None,

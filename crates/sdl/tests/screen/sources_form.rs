@@ -184,6 +184,7 @@ fn ticked_line(id: &str, kind: SourceKind) -> SourceLine {
         counts: SourceCounts::default(),
         last_sync: None,
         being_listed: false,
+        listed: None,
     }
 }
 

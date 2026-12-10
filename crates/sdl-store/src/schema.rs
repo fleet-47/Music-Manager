@@ -91,10 +91,10 @@ CREATE TABLE destination_song (
 /// closes and never written to the file.
 const SESSION: &str = "
 CREATE TEMP TABLE in_hand (song INTEGER PRIMARY KEY, stage TEXT NOT NULL);
-CREATE TEMP TABLE listing (library TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (library, source));
+CREATE TEMP TABLE listing (library TEXT NOT NULL, source TEXT NOT NULL, entries INTEGER NOT NULL DEFAULT 0, expected INTEGER, PRIMARY KEY (library, source));
 CREATE TEMP TABLE session (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TEMP TABLE settled (kind TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE TEMP TABLE notice (n INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL, advice TEXT NOT NULL);
+CREATE TEMP TABLE notice (n INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'problem', message TEXT NOT NULL, advice TEXT NOT NULL);
 ";
 
 /// Opens the connection the F14 way, brings the file's schema up to date and makes the session
