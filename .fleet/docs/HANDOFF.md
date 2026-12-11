@@ -35,7 +35,37 @@ contract), `.fleet/docs/BACKLOG.md` (tasks waiting on a condition).
 
 ## Open, in order
 
-### 1. Yazid's live test of the 2026-12-11 build
+### 1. CI, release builds and Linux (ruled 2026-12-11, first order of business)
+Ruling in `.agents/AGENTS.md` ("Linux, CI and releases"). Remote: `origin`,
+`github.com/fleet-47/Music-Manager`; there is no `.github/` folder yet. Three parts:
+- **CI on GitHub**: the gate on every push (`cargo fmt --all --check`, `cargo lint`, the
+  workspace tests), on macOS and Linux runners. The tests need yt-dlp, ffmpeg and deno (mise
+  supplies them locally). The repo's own `.cargo/config.toml` holds the lint levels and
+  profiles, so a runner needs no machine config; the toolchain here is fenix stable, and what CI
+  installs in its place is to be decided.
+- **Release builds**: binaries for macOS and Linux attached to a GitHub release. Trigger (tag or
+  manual), targets (which architectures) and whether the macOS binary is signed are not decided.
+- **Linux compatibility**, by moving macOS-only code to crates that pick the system's service
+  themselves. Read these first; they are every place that names macOS:
+  - `crates/sdl-spotify/src/keychain.rs`: already on the `keyring` crate (4.2), which is
+    cross-platform, but only the Apple store is installed. Linux needs its store enabled
+    (Secret Service or the kernel keyring; check `keyring` 4's documentation for the feature
+    and store names) and a ruling on what happens on a Linux machine with no secret service.
+  - `crates/sdl-devices/src/{volumes,eject,lib}.rs`, `crates/sdl-core/src/device.rs`: drives
+    are listed, mounted and ejected by running `diskutil`. Find a crate that lists removable
+    drives and mounts and ejects on both systems. Not researched: no candidate is confirmed. If
+    none covers mounting and ejecting, the fallback to put to Yazid is one seam in
+    `sdl-devices` with an adapter per system (`diskutil`; UDisks2 on Linux).
+  - `crates/sdl-core/src/process.rs`, `crates/sdl-tasks/src/outside.rs`, `crates/sdl/src/keys.rs`:
+    other macOS mentions (opening the browser, key names, `caffeinate`); check each.
+  - The device clean-up list (`.Spotlight-V100`, `.Trashes`, `.fseventsd`, `._` files) is
+    about what macOS writes; on Linux it is harmless but its notes on the form may not apply.
+  - Tool install is through mise on both; the default `music_root` (`~/Music/<library>`) and
+    the config folder (`~/.config/sdl`) already suit Linux.
+- `linux` is a new spec section to write before building (build standard: nothing beyond the
+  spec).
+
+### 1b. Yazid's live test of the 2026-12-11 build
 Feedback from it decides the next run. Things this build has never done live: held songs retried
 at a sync (the `⚑` count drops at the start and climbs back); the new artist rule on the real
 held list; sync-out progress on the Destinations card; Review at one key per song; `u` sync
