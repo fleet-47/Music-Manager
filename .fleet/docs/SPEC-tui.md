@@ -230,15 +230,18 @@ report it; do not substitute another crate or hand-write the capability.
   player sends a command, and its folders come back in the state: the screen reads no disk.
 - **Sign-in is remembered** (`sdl-spotify`). `rspotify` 0.16 `AuthCodePkceSpotify`, scopes
   `user-library-read` and `playlist-read-private`, redirect `http://127.0.0.1:9900/`. The refresh
-  token lives in the macOS Keychain (`keyring` 4.2, default `v1` feature, service `sdl`, account
-  `spotify`) and nowhere else. *Resume* exchanges a stored refresh token with rspotify's refresh
+  token lives in the system's secret store (`keyring` 4.2, default `v1` feature, service `sdl`,
+  account `spotify`: the Keychain on macOS, the Secret Service on Linux) and nowhere else. *Resume* exchanges a stored refresh token with rspotify's refresh
   call; the new refresh token replaces the stored one (kept when none comes back). With no token,
   or a refused refresh, the browser sign-in is two calls: *begin* gets `get_authorize_url`, binds
   our own `tokio::net::TcpListener` on `127.0.0.1:9900` and opens the browser (`open`), returning
   a pending sign-in; *finish* accepts until a request carries `code=`, answers "you can close
   this tab", then `parse_response_code` and `request_token`. Dropping a pending sign-in cancels it
-  and frees the port. A redirect with `error=` fails with that reason. A Keychain failure never
-  blocks a sync: the session says so once, from one place, and it becomes a notice. When the
+  and frees the port. A redirect with `error=` fails with that reason. A secret store that fails or is not there never
+  blocks a sync: the session says so once, from one place, and it becomes a notice naming the
+  store by its system ("The Keychain", "The secret service"). On a Linux machine with no Secret
+  Service the sign-in is not remembered and the browser sign-in runs at each start; no other
+  store is used. When the
   lists cannot be fetched after signing in, the Sources form closes with the notice.
 - Listing: `current_user_playlists` (owner = `me()`), Liked Songs count from the first
   `current_user_saved_tracks` page, songs through rspotify's paginators at 50 a page, one page of
@@ -347,12 +350,26 @@ report it; do not substitute another crate or hand-write the capability.
 - A **destination** is a **player** (a mounted external or removable volume) or a **folder**.
 - **Players** are one watched value that always holds the current list: each with its name,
   identity (volume UUID, falling back to its name), mount point or "not mounted", free space and
-  size, and "(disk image)" when it is one. Found with `diskutil info -plist` on every entry of
-  `/Volumes` and `diskutil list -plist external` for the not-mounted (EFI and the like left out),
-  through H1, parsed with `plist` and `serde`; kept current by watching `/Volumes` (`notify`).
-  Free space is `APFSContainerFree` when present, else `FreeSpace`; size is the volume's total
-  (`TotalSize`, else `Size`), which every listed player carries.
-  *Mount* runs `diskutil mount <identifier>`; *eject* runs `diskutil unmount <mount point>`.
+  size, and "(disk image)" when it is one. Behind the value is one seam (*list*, *mount*, *eject*,
+  and word that the list may have changed) with an adapter per system, chosen when `sdl` is
+  compiled; nothing outside `sdl-devices` knows which one runs.
+  - **macOS**: found with `diskutil info -plist` on every entry of `/Volumes` and `diskutil list
+    -plist external` for the not-mounted (EFI and the like left out), through H1, parsed with
+    `plist` and `serde`; kept current by watching `/Volumes` (`notify`). Free space is
+    `APFSContainerFree` when present, else `FreeSpace`; size is the volume's total (`TotalSize`,
+    else `Size`), which every listed player carries. *Mount* runs `diskutil mount <identifier>`;
+    *eject* runs `diskutil unmount <mount point>`.
+  - **Linux**: the `udisks2` crate 0.4 (UDisks2 over D-Bus: no root, no outside tool). The list
+    is the objects of `Client::object_manager()` that are block devices with a filesystem and
+    that UDisks2 marks as neither a system device nor to be ignored (`HintSystem`,
+    `HintIgnore`). Name is `IdLabel`, identity `IdUUID`, size the block device's `Size`, the
+    mount point the first of the filesystem's `MountPoints` (none: not mounted), free space
+    from `rustix::fs::statvfs` on the mount point. Kept current by the object manager's
+    `InterfacesAdded` and `InterfacesRemoved` signals and by changes to `MountPoints`. *Mount*
+    is `FilesystemProxy::mount` with no options, and the path it returns is the mount point;
+    *eject* is `FilesystemProxy::unmount`. No disk image is listed on Linux. On a machine with no UDisks2 service the list is
+    empty and stays empty: such a machine has no players, and a drive mounted there by hand
+    can still be a folder destination.
 - **A sync** to a destination is one session. *Plan* (a destination, the songs to send with their
   files, the choices) gives the sync and its summary: files to write, their size (exact for
   copies, duration × bitrate for conversions), how many are already there in any format, free
@@ -379,7 +396,7 @@ report it; do not substitute another crate or hand-write the capability.
   destination chosen the form says `Choose a destination`; opened on a line, its focus is on
   Start, and Start moves the keyboard to that destination's line; Start is unavailable when it does not
   fit or is refused. Choosing a not-mounted player and continuing mounts it; a failed mount shows
-  `diskutil`'s words.
+  the system's own words (`diskutil`'s, UDisks2's).
 - **What a destination holds is recorded** in the store, with the time, so its line has numbers
   while unplugged and they move while a sync runs. A plan for a destination the store already
   knows records what it found: the songs already there as there, the songs to write as not
@@ -401,8 +418,8 @@ report it; do not substitute another crate or hand-write the capability.
   with a plain notice; finished files stay. Stopping is cooperative: the file in hand finishes.
 - **Clean-up** (players; end of every sync and of every import's listing, as long as it is still
   mounted; an import wrote nothing, so the `._` rule finds nothing): removes
-  `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` from the root and every
-  `.DS_Store`; removes `._X` only when this sync created `X` and `._X` starts with `00 05 16 07`.
+  `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and every `.Trash-*` folder
+  (Linux's trash) from the root, and every `.DS_Store`, the same on both systems; removes `._X` only when this sync created `X` and `._X` starts with `00 05 16 07`.
   A failed clean-up is a notice and does not change the sync's result.
 - **Eject**: after a completed sync to a player the state offers it for eject and the screen
   asks; `e` asks for the chosen plugged-in player. "Eject <device>?" counts down from 30 seconds
@@ -411,7 +428,8 @@ report it; do not substitute another crate or hand-write the capability.
   songs imported from the player are not in the library yet, the question says how many.
 - Clean-up and eject act only when the volume at the mount point is still that player.
 - **Not:** no two-way merge, never deletes a song, removes nothing from a player but the items
-  above, formats nothing, no folder per playlist, no rclone, no DiskArbitration, no clean-up or
+  above, formats nothing, no folder per playlist, no rclone, no DiskArbitration, no `udisksctl`, no
+  mount or eject by a raw system call, no players code outside the two adapters, no clean-up or
   eject for a folder, no caller that carries the list of written files.
 
 ## F11. The pipeline (`sdl-tasks`)
@@ -581,6 +599,15 @@ report it; do not substitute another crate or hand-write the capability.
   stored path for a song not downloaded, no session state left in the file, no history, no
   storing of audio, no deleting of a music file.
 
+## Systems
+- `sdl` runs on macOS and Linux. Linux is supported for building and running it; development
+  and testing are mainly on macOS. What differs between them lives in two places only: the secret
+  store, which `keyring` picks (F4), and the players' adapters in `sdl-devices` (F10).
+- Everything else is the same code on both: the browser is opened with the `open` crate, outside
+  tools run through H1, the config and store are in `~/.config/sdl`, and `music_root` defaults
+  to `~/Music`.
+- **Not:** no code chosen by system outside those two places, no Windows.
+
 ## Shared helpers
 - **H1. Process runner** (`sdl-core`): one function runs an outside tool and returns what it
   printed. `tokio::process::Command`, stdin closed, output piped, `.process_group(0)`,
@@ -628,7 +655,8 @@ libraries, `color-eyre` in the binary.
   out); **the runner through its handle** (commands in, the state out, stand-in jobs and
   sources); and each leaf module's own interface (a source's pages from recorded tool output,
   intake's outcome, a destination sync in temp folders, tags, genres' parts that need no network,
-  matching, the converter, playlist writing, place rules).
+  matching, the converter, playlist writing, place rules, and a players adapter's reading of its
+  system's answers). A players adapter's tests are built and run only on its own system.
 - A plain function as a job and a source that lists a fixed set of songs are allowed stand-ins.
   No test invents what Spotify, YouTube or MusicBrainz would answer.
 - Expected values come from this spec or a worked example, never from the code's own arithmetic.
@@ -639,10 +667,73 @@ libraries, `color-eyre` in the binary.
   `build.rustflags`, so every build enforces them) and the clippy config; the repo's `.cargo/` is
   a copy without machine paths. No `rustfmt.toml`, no `[lints]` table, no other overrides.
 - Gate: `cargo fmt --all`, `cargo lint`, `mise x -- cargo test --workspace --all-targets
-  --all-features --locked`. No lint flag is typed on a command. While a rebuild has the workspace
+  --all-features --locked`; `mise run gate` runs the same three, with the format step only
+  checking, and is what CI runs. No lint flag is typed on a command. While a rebuild has the workspace
   broken, a lane gates its own crates with the same commands and `-p <crate>`.
 - No `#[allow]`, no `#[expect]`, no `unsafe` in the workspace's own code.
 
 ## mise
-`.mise/config.toml` holds the tools (yt-dlp, ffmpeg, deno) and the task `tui`, which runs
-`$SHIP_ROOT/outputs/cargo/target/release/sdl` with them on `PATH`.
+- `.mise/config.toml` holds the tools (yt-dlp, ffmpeg, deno; all `latest`, no lock file) and
+  every task. A task is defined once and is the only place its commands are written.
+- **Where the toolchain comes from** is one value, `[vars] in_flake`, put before every `cargo`
+  and `nix`-shell command of a task (`{{vars.in_flake}}cargo …`). It is empty in
+  `.mise/config.toml`, so a task uses the toolchain already on the machine. The mise environment
+  `flake` (`.mise/config.flake.toml`) sets it to `nix develop --command `, and the environment
+  `nixos` (`.mise/config.nixos.toml`) to `nix develop .#nixos --command `. No task looks at
+  which machine it is on.
+- **Tasks:**
+  - `tui`: runs `$SHIP_ROOT/outputs/cargo/target/release/sdl` with the tools on `PATH`.
+  - `gate`: `cargo fmt --all --check`, `cargo lint`, `cargo test --workspace --all-targets
+    --all-features --locked`, in that order, stopping at the first that fails.
+  - `release-build`: `cargo build --release --locked -p sdl` with `RUSTFLAGS` set to the rustc
+    lint levels alone (`-D warnings -F unsafe_code`). `RUSTFLAGS` replaces `build.rustflags`
+    whole, which is how `target-cpu=native` is left out: a release binary is built for its
+    target's generic baseline.
+  - `release-package`: writes `dist/sdl-<tag>-<target triple>.tar.gz` holding the `sdl` binary,
+    and its SHA-256 beside it as `<the same name>.sha256`.
+  - `release-create`: creates the GitHub release for the tag (`gh release create`, notes
+    generated by GitHub) when there is none. Its notes end with how to allow the macOS binary,
+    which is not notarized: `xattr -d com.apple.quarantine sdl`.
+  - `release-upload`: uploads what is in `dist/` to the tag's release (`gh release upload`,
+    replacing a file of the same name).
+  - `release-tag <version>`: sets the tag `v<version>` on `main` and pushes it.
+  - `lock-update`: `nix flake update`. `lock-push`: when `flake.lock` changed, commits it alone
+    and pushes it to `main`.
+- **Not:** no task that detects CI or the system, no command of a task repeated in a workflow
+  file, no pinned tool versions.
+
+## Flake (`flake.nix`)
+- Inputs, and no others: `nixpkgs` (`nixpkgs-unstable`), `fenix` (following `nixpkgs`), `crane`.
+  Systems: `aarch64-darwin`, `x86_64-linux`. `flake.lock` is committed.
+- **The toolchain** is Gen.v2's (`Jefferies/nix/rust-toolchain.nix` there):
+  `fenix.packages.<system>.stable.withComponents` with `cargo`, `clippy`, `llvm-tools-preview`,
+  `rust-src`, `rustc`, `rustfmt`.
+- `devShells.default`: the toolchain and nothing else (`mkShellNoCC`). The machine's own linker
+  links, so what is built runs without Nix.
+- `devShells.nixos`: the toolchain and Nix's C compiler (`mkShell`), for a machine with no
+  linker of its own.
+- `packages.default`: `sdl`, built with `crane` on that toolchain (`overrideToolchain`,
+  `buildDepsOnly`, then `buildPackage`), for its target's generic baseline (the same
+  `RUSTFLAGS` as `release-build`), tests not run (the gate runs them). This is how a NixOS
+  machine gets `sdl`. It does not hold yt-dlp, ffmpeg or deno: mise supplies them (F13).
+- **Not:** no NixOS module, no overlay, no bundled tools, no fetch of Gen.v2.
+
+## CI (`.github/workflows/`)
+- Every job starts the same way: check out the repo, install Nix
+  (`DeterminateSystems/nix-installer-action`), install mise and its tools (`jdx/mise-action`
+  with `mise_env: flake`). Every step after that is `mise run <task>` and nothing else.
+- **`ci.yml`**, on every push and pull request, on `macos-latest` and `ubuntu-24.04`:
+  `mise run gate`.
+- **`release.yml`**, on a pushed tag `v*`, and by hand with the tag as its input. First one job:
+  `mise run release-create`. Then, on `macos-latest` (`aarch64-apple-darwin`) and `ubuntu-24.04`
+  (`x86_64-unknown-linux-gnu`): `mise run release-build`, `mise run release-package`,
+  `mise run release-upload`. mise's cache is off in this workflow (`cache: false`, as
+  `mise-action` advises for releases).
+- **`lock.yml`**, once a week and by hand, on `ubuntu-24.04`: `mise run lock-update`,
+  `mise run gate`, `mise run lock-push`. A gate that fails ends the job, so the lock is not
+  pushed.
+- The release and lock workflows ask for `contents: write` on GitHub's own per-run token. No
+  stored secret is used anywhere.
+- **Not:** no command in a workflow file other than `mise run`, no build cache, no other
+  action, no secret, no notarizing, no publishing to crates.io, no ARM Linux or Intel macOS
+  build.
