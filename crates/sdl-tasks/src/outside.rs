@@ -80,13 +80,13 @@ pub trait Outside: Send + Sync + 'static {
     /// Mounts a player that is not mounted and answers it as mounted.
     ///
     /// # Errors
-    /// A notice with `diskutil`'s words.
+    /// A notice with the system's own words.
     fn mount<'a>(&'a self, player: &'a Device) -> BoxFuture<'a, Result<Device, ErrorInfo>>;
 
     /// Unmounts a player.
     ///
     /// # Errors
-    /// A notice with `diskutil`'s words.
+    /// A notice with the system's own words.
     fn eject<'a>(&'a self, player: &'a Device) -> BoxFuture<'a, Result<(), ErrorInfo>>;
 
     /// The tools not found on `PATH` (F13).

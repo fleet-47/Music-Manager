@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 use crate::DevicesError;
 use crate::eject::clean_up;
 use crate::paths::stays_inside;
-use crate::volumes::{Presence, presence};
+use crate::players::{Presence, presence};
 
 /// The album artist of a file whose tags do not say where it belongs (F10).
 const UNSORTED: &str = "Unsorted";
@@ -225,8 +225,8 @@ mod tests {
     use sdl_core::{Entry, Route, SongSource};
 
     use super::*;
+    use crate::players::Presence;
     use crate::testing::{mp3, put};
-    use crate::volumes::Presence;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

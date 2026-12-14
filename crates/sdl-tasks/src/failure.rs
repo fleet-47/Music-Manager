@@ -59,7 +59,7 @@ pub(crate) fn sentence(info: &ErrorInfo) -> String {
 /// The notice for a failure of a player or destination.
 pub(crate) fn devices(error: &DevicesError) -> ErrorInfo {
     let advice = match error {
-        DevicesError::Diskutil { .. } | DevicesError::Watch(_) => {
+        DevicesError::System { .. } | DevicesError::Watch(_) => {
             "Check that the device is still plugged in, then try again."
         }
         DevicesError::Library(inner) => return library(inner),

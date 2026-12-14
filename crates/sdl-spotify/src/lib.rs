@@ -27,6 +27,7 @@ use rspotify::scopes;
 use rspotify::{AuthCodePkceSpotify, ClientError, ClientResult};
 use rspotify::{CallbackError, Config, Credentials, OAuth, TokenCallback};
 mod keychain;
+pub use keychain::SECRET_STORE;
 use keychain::{Keychain, TokenStore};
 use sdl_core::{
     Entry, ErrorInfo, LIKED_SONGS_ID, LIKED_SONGS_NAME, ListChoice, Page, Pages, Route, SongSource,

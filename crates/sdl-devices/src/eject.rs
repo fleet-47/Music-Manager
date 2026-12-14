@@ -1,17 +1,19 @@
-//! Clean up and eject (F10), two separate steps: remove the macOS items a Mac leaves on a device;
-//! unmount it.
+//! Clean up and eject (F10), two separate steps: remove the items macOS and Linux leave on a
+//! device; unmount it.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use sdl_core::Device;
-use sdl_core::process::{self, ToolError};
 use walkdir::WalkDir;
 
-use crate::DevicesError;
 use crate::paths::io_err;
-use crate::volumes::{Presence, presence};
+use crate::players::{Presence, presence};
+use crate::{DevicesError, system};
+
+/// The start of the name of a trash folder a Linux file manager makes in a volume's root
+/// (`.Trash-<user number>`).
+const LINUX_TRASH: &str = ".Trash-";
 
 /// Folders macOS makes in a volume's root.
 const ROOT_ITEMS: [&str; 4] = [
@@ -24,32 +26,19 @@ const ROOT_ITEMS: [&str; 4] = [
 /// The first bytes of an `AppleDouble` file.
 const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
 
-/// Eject: `diskutil unmount <mount point>` (`sdl_core::process::run`) and nothing else. When the
-/// device is no longer what is mounted there (ejected in Finder, or another drive has taken its
+/// Eject: unmount the device (the seam's *eject*) and nothing else. When the device is no longer
+/// what is mounted there (ejected in Finder or a file manager, or another drive has taken its
 /// place), nothing is unmounted and the eject counts as done: the drive is already out (F10
 /// "Same drive").
 ///
 /// # Errors
-/// [`DevicesError::Diskutil`] when the unmount is refused, with `diskutil`'s own words (for
+/// [`DevicesError::System`] when the unmount is refused, with the system's own words (for
 /// example which program is still using the device).
 pub async fn eject(device: &Device) -> Result<(), DevicesError> {
     if presence(device).await? != Presence::Same {
         return Ok(());
     }
-    let args = [
-        OsString::from("unmount"),
-        device.mount_point.as_os_str().to_owned(),
-    ];
-    process::run("diskutil", &args)
-        .await
-        .map(drop)
-        .map_err(|error| DevicesError::Diskutil {
-            action: "unmount",
-            message: match error {
-                ToolError::Failed { reason, .. } => reason,
-                other => other.to_string(),
-            },
-        })
+    system::eject(device).await
 }
 
 /// The file-system half of the clean-up, on the tree under `root`.
@@ -66,6 +55,15 @@ pub(crate) fn clean_up(root: &Path, written: &[PathBuf]) -> Result<(), DevicesEr
                 return Err(io_err(&path)(error));
             }
             _ => {}
+        }
+    }
+    for entry in std::fs::read_dir(root).map_err(io_err(root))? {
+        let entry = entry.map_err(io_err(root))?;
+        let path = entry.path();
+        let is_trash = entry.file_name().to_string_lossy().starts_with(LINUX_TRASH)
+            && entry.file_type().map_err(io_err(&path))?.is_dir();
+        if is_trash {
+            std::fs::remove_dir_all(&path).map_err(io_err(&path))?;
         }
     }
     let written: HashSet<&Path> = written.iter().map(PathBuf::as_path).collect();
@@ -181,6 +179,21 @@ mod tests {
         assert!(root.join("Music/A/Al/._short.mp3").exists());
         assert!(root.join("Music/A/Al/old.mp3").exists());
         assert!(root.join(".diskos/keep").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn clean_up_removes_every_linux_trash_folder_at_the_root_and_none_below_it() -> TestResult {
+        let dev = tempfile::tempdir()?;
+        let root = dev.path();
+        put(&root.join(".Trash-1000/files/x.mp3"), b"x")?;
+        put(&root.join(".Trash-501/info/x.trashinfo"), b"x")?;
+        // Not at the root: stays.
+        put(&root.join("Music/.Trash-1000/files/x.mp3"), b"x")?;
+        clean_up(root, &[])?;
+        assert!(!root.join(".Trash-1000").exists());
+        assert!(!root.join(".Trash-501").exists());
+        assert!(root.join("Music/.Trash-1000/files/x.mp3").exists());
         Ok(())
     }
 

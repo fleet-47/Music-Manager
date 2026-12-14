@@ -8,13 +8,15 @@ publish.workspace = true
 [dependencies]
 sdl-core.workspace = true
 sdl-library.workspace = true
-notify.workspace = true
-plist.workspace = true
 serde.workspace = true
 walkdir.workspace = true
 futures.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "rt", "sync"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify.workspace = true
+plist.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

@@ -2292,7 +2292,10 @@ async fn a_keychain_problem_becomes_one_notice_and_the_form_still_opens() -> Tes
             .iter()
             .map(|notice| notice.info.message.clone())
             .collect::<Vec<_>>(),
-        ["The Keychain could not keep your sign-in: cannot save"]
+        [format!(
+            "{} could not keep your sign-in: cannot save",
+            sdl_spotify::SECRET_STORE
+        )]
     );
     Ok(())
 }

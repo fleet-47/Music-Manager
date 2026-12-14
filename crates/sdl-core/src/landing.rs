@@ -22,7 +22,7 @@ use tempfile::{NamedTempFile, TempPath};
 /// Where a file is landing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Landing {
-    /// A place in a library, on the Mac's own disk.
+    /// A place in a library, on the machine's own disk.
     Library,
     /// A place on a device or in a Convert destination, which may be FAT32.
     Destination,

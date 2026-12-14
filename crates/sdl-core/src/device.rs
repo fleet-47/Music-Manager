@@ -1,11 +1,11 @@
-//! Players as `diskutil` lists them (F10) and what a destination is sent (F10).
+//! Players as the system lists them (F10) and what a destination is sent (F10).
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// An external or removable volume, mounted or not, as `diskutil info -plist` describes it when it is
-/// listed.
+/// An external or removable volume, mounted or not, as the system's players adapter in
+/// `sdl-devices` describes it when it is listed. The names in brackets are `diskutil`'s on macOS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     /// Volume name, as shown to the owner (`VolumeName`).
@@ -21,8 +21,8 @@ pub struct Device {
     pub size_bytes: Option<u64>,
     /// A mounted disk image rather than a physical drive (`BusProtocol` is `Disk Image`).
     pub disk_image: bool,
-    /// The device identifier (`disk4s2`) of a volume that is plugged in but not mounted; `None`
-    /// for a mounted one. Such a device has no mount point and its free space is not known.
+    /// What the system mounts a volume by (`disk4s2` on macOS) when it is plugged in but not
+    /// mounted; `None` for a mounted one. Such a device has no mount point and its free space is not known.
     pub not_mounted: Option<String>,
 }
 

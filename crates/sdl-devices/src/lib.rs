@@ -3,8 +3,9 @@
 //! [`DestinationSync`]), and import from a player as a source ([`import`]).
 //!
 //! Uses `sdl-library` through its public interface: the converter and playlist writing. Drives are
-//! found, mounted and ejected with macOS `diskutil`; nothing is formatted, and nothing is deleted
-//! except the macOS items a player's clean-up names; [`eject`] only unmounts.
+//! found, mounted and ejected through one seam with an adapter per system (`diskutil` on macOS);
+//! nothing is formatted, and nothing is deleted except the items a player's clean-up names;
+//! [`eject`] only unmounts.
 //!
 //! Names that start with a dot are never copied, in either direction.
 
@@ -12,29 +13,38 @@ use std::path::PathBuf;
 
 mod eject;
 mod import;
+#[cfg(target_os = "macos")]
+mod macos;
 mod paths;
+mod players;
 mod sync;
-mod volumes;
+
+/// The players' adapter for the system `sdl` is compiled for.
+#[cfg(target_os = "macos")]
+use macos as system;
 
 pub use eject::eject;
 pub use import::import;
+pub use players::{folders, mount, players};
 pub use sync::{
     DestinationSync, Finished, SendPlaylist, SendSong, SyncFile, Target, WriteOutcome, plan,
 };
-pub use volumes::{folders, mount, players};
 
 /// Errors from the devices crate. Messages are plain words fit for the error popup.
 #[derive(Debug, thiserror::Error)]
 pub enum DevicesError {
-    /// `diskutil` could not be run or reported failure.
-    #[error("diskutil {action} failed: {message}")]
-    Diskutil {
-        /// Sub-command.
+    /// The system's way to the players (`diskutil` on macOS) could not be used or reported
+    /// failure.
+    #[error("{tool} {action} failed: {message}")]
+    System {
+        /// What was asked, as the owner may know it (`diskutil`).
+        tool: &'static str,
+        /// What it was asked to do.
         action: &'static str,
         /// Reason.
         message: String,
     },
-    /// Watching `/Volumes` failed.
+    /// Watching for players that come and go failed.
     #[error("cannot watch for devices: {0}")]
     Watch(String),
     /// File system failure.

@@ -1,21 +1,41 @@
-//! The device list (F10): `/Volumes` entries asked with `diskutil info -plist`, plugged-in
-//! volumes that are not mounted (`diskutil list -plist external`), mounting one, the watch on
-//! `/Volumes`, and a device's top-level folders.
+//! The players' adapter for macOS (F10): `/Volumes` entries asked with `diskutil info -plist`,
+//! plugged-in volumes that are not mounted (`diskutil list -plist external`), `diskutil mount`
+//! and `diskutil unmount`, what is at a mount point now, and the watch on `/Volumes`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use futures::future::Either;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher};
 use sdl_core::Device;
 use sdl_core::process::{self, ToolError};
 use serde::Deserialize;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::watch;
+use tokio::sync::mpsc::unbounded_channel;
 
 use crate::DevicesError;
 use crate::paths::io_err;
+use crate::players::{Changes, Presence};
+
+/// The tool this adapter runs, as its failures name it.
+const TOOL: &str = "diskutil";
+
+fn failed(action: &'static str, message: String) -> DevicesError {
+    DevicesError::System {
+        tool: TOOL,
+        action,
+        message,
+    }
+}
+
+/// A failed run in `diskutil`'s own words.
+fn in_its_words(action: &'static str, error: ToolError) -> DevicesError {
+    failed(
+        action,
+        match error {
+            ToolError::Failed { reason, .. } => reason,
+            other => other.to_string(),
+        },
+    )
+}
 
 /// The keys of `diskutil info -plist` this crate reads (real output, macOS 27.2).
 #[derive(Debug, Deserialize)]
@@ -67,7 +87,7 @@ impl VolumeInfo {
 /// # Errors
 /// [`DevicesError::Io`] when `/Volumes` cannot be read; [`DevicesError::Diskutil`] when
 /// `diskutil` cannot be run or its answer cannot be read.
-async fn list() -> Result<Vec<Device>, DevicesError> {
+pub(crate) async fn list() -> Result<Vec<Device>, DevicesError> {
     let mut devices = list_in(Path::new("/Volumes")).await?;
     let unmounted = not_mounted().await?;
     for device in unmounted {
@@ -106,22 +126,17 @@ async fn info_of(target: &OsStr) -> Result<Option<VolumeInfo>, DevicesError> {
     let stdout = match process::run("diskutil", &args).await {
         Ok(stdout) => stdout,
         Err(ToolError::Failed { .. }) => return Ok(None),
-        Err(other) => {
-            return Err(DevicesError::Diskutil {
-                action: "info",
-                message: other.to_string(),
-            });
-        }
+        Err(other) => return Err(failed("info", other.to_string())),
     };
-    plist::from_bytes(&stdout)
-        .map(Some)
-        .map_err(|error| DevicesError::Diskutil {
-            action: "info",
-            message: format!(
+    plist::from_bytes(&stdout).map(Some).map_err(|error| {
+        failed(
+            "info",
+            format!(
                 "could not read its answer for {}: {error}",
                 target.to_string_lossy()
             ),
-        })
+        )
+    })
 }
 
 /// The device mounted at `mount_point`, or `None` when it is not external or removable (or
@@ -136,24 +151,13 @@ async fn device_at(mount_point: &Path) -> Result<Option<Device>, DevicesError> {
     Ok(Some(device_of(info, mount_point.to_path_buf(), None)))
 }
 
-/// What is at a device's mount point now, compared with the device a run used (F10 "Same drive").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Presence {
-    /// The same volume is still mounted there.
-    Same,
-    /// Another volume is mounted there.
-    Other,
-    /// No volume is mounted there: the drive is out, or the place is a plain folder.
-    NotAVolume,
-}
-
-/// Ask `diskutil` what is at `device`'s mount point now.
-pub(crate) async fn presence(device: &Device) -> Result<Presence, DevicesError> {
+/// *Same drive*: ask `diskutil` what is at `device`'s mount point now.
+pub(crate) async fn same_drive(device: &Device) -> Result<Presence, DevicesError> {
     let info = info_of(device.mount_point.as_os_str()).await?;
     Ok(presence_of(info, device))
 }
 
-/// [`presence`] from `diskutil`'s answer. Identity is the one the device list uses
+/// [`same_drive`] from `diskutil`'s answer. Identity is the one the device list uses
 /// ([`Device::id`]: the volume UUID, falling back to the name).
 fn presence_of(info: Option<VolumeInfo>, device: &Device) -> Presence {
     let Some(info) = info else {
@@ -269,17 +273,9 @@ async fn not_mounted() -> Result<Vec<Device>, DevicesError> {
     ];
     let stdout = process::run("diskutil", &args)
         .await
-        .map_err(|error| DevicesError::Diskutil {
-            action: "list",
-            message: match error {
-                ToolError::Failed { reason, .. } => reason,
-                other => other.to_string(),
-            },
-        })?;
-    let disks: DiskList = plist::from_bytes(&stdout).map_err(|error| DevicesError::Diskutil {
-        action: "list",
-        message: format!("could not read its answer: {error}"),
-    })?;
+        .map_err(|error| in_its_words("list", error))?;
+    let disks: DiskList = plist::from_bytes(&stdout)
+        .map_err(|error| failed("list", format!("could not read its answer: {error}")))?;
     let asked = futures::future::join_all(
         disks
             .unmounted_candidates()
@@ -317,17 +313,14 @@ fn unmounted_device(id: &str, info: VolumeInfo) -> Option<Device> {
     Some(device)
 }
 
-/// Mount a not-mounted device: `diskutil mount <device identifier>`
-/// (`sdl_core::process::run`), then `diskutil info -plist <device identifier>` for its mount
-/// point, free space and identity. A device that is already mounted is returned as it is.
+/// *Mount* the not-mounted `device`, whose device identifier is `id`: `diskutil mount <device
+/// identifier>` (`sdl_core::process::run`), then `diskutil info -plist <device identifier>` for
+/// its mount point, free space and identity.
 ///
 /// # Errors
-/// [`DevicesError::Diskutil`] with `diskutil`'s own words when the mount is refused, or when
+/// [`DevicesError::System`] with `diskutil`'s own words when the mount is refused, or when
 /// the mounted volume cannot be read.
-pub async fn mount(device: &Device) -> Result<Device, DevicesError> {
-    let Some(id) = &device.not_mounted else {
-        return Ok(device.clone());
-    };
+pub(crate) async fn mount(device: &Device, id: &str) -> Result<Device, DevicesError> {
     process::run("diskutil", &mount_args(id))
         .await
         .map_err(mount_error)?;
@@ -338,9 +331,11 @@ pub async fn mount(device: &Device) -> Result<Device, DevicesError> {
                 .as_ref()
                 .is_some_and(|path| !path.as_os_str().is_empty())
         })
-        .ok_or_else(|| DevicesError::Diskutil {
-            action: "mount",
-            message: format!("{} was mounted but has no mount point", device.name),
+        .ok_or_else(|| {
+            failed(
+                "mount",
+                format!("{} was mounted but has no mount point", device.name),
+            )
         })?;
     Ok(device_of(info, PathBuf::new(), None))
 }
@@ -350,89 +345,40 @@ fn mount_args(id: &str) -> [OsString; 2] {
 }
 
 fn mount_error(error: ToolError) -> DevicesError {
-    DevicesError::Diskutil {
-        action: "mount",
-        message: match error {
-            ToolError::Failed { reason, .. } => reason,
-            other => other.to_string(),
-        },
-    }
+    in_its_words("mount", error)
 }
 
-/// A watch on a folder of volumes (`notify`, non-recursive): says when a volume appeared or went.
-/// Dropping it stops the watch.
-struct DeviceWatch {
-    _watcher: RecommendedWatcher,
-    changes: UnboundedReceiver<()>,
-}
-
-impl std::fmt::Debug for DeviceWatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeviceWatch").finish_non_exhaustive()
-    }
-}
-
-impl DeviceWatch {
-    /// Wait until something in the watched folder changed. `None` when the watch has ended. A
-    /// burst of changes may arrive as several wake-ups.
-    async fn changed(&mut self) -> Option<()> {
-        self.changes.recv().await
-    }
-}
-
-/// The players plugged in right now, as one watched value (F10): the receiver always holds the
-/// current list (mounted players, then plugged-in ones that are not mounted) and is told when it
-/// changes. `/Volumes` is watched (`notify`) and listed again on each change, until the last
-/// receiver is dropped. A listing that fails leaves the value as it was.
+/// *Eject*: `diskutil unmount <mount point>` (`sdl_core::process::run`) and nothing else.
 ///
 /// # Errors
-/// [`DevicesError::Watch`] when the watch cannot be set up; the errors of the first listing.
-pub async fn players() -> Result<watch::Receiver<Arc<[Device]>>, DevicesError> {
-    watching(Path::new("/Volumes"), list).await
+/// [`DevicesError::System`] when the unmount is refused, with `diskutil`'s own words (for
+/// example which program is still using the device).
+pub(crate) async fn eject(device: &Device) -> Result<(), DevicesError> {
+    process::run("diskutil", &unmount_args(device))
+        .await
+        .map(drop)
+        .map_err(|error| in_its_words("unmount", error))
 }
 
-/// [`players`] for the folder `dir`, with `lister` as the listing.
-async fn watching<F, Fut>(
-    dir: &Path,
-    lister: F,
-) -> Result<watch::Receiver<Arc<[Device]>>, DevicesError>
-where
-    F: Fn() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<Vec<Device>, DevicesError>> + Send,
-{
-    // Watching starts before the first listing, so no change falls between the two.
-    let mut changes = watch_dir(dir)?;
-    let (sender, receiver) = watch::channel(Arc::<[Device]>::from(lister().await?));
-    tokio::spawn(async move {
-        loop {
-            let ready = matches!(
-                futures::future::select(Box::pin(sender.closed()), Box::pin(changes.changed()))
-                    .await,
-                Either::Right((Some(()), _))
-            );
-            if !ready {
-                break;
-            }
-            // A burst of changes is one listing.
-            while changes.changes.try_recv().is_ok() {}
-            if let Ok(list) = lister().await {
-                sender.send_if_modified(|current| {
-                    let same = **current == *list.as_slice();
-                    if !same {
-                        *current = Arc::from(list);
-                    }
-                    !same
-                });
-            }
-        }
-    });
-    Ok(receiver)
+fn unmount_args(device: &Device) -> [OsString; 2] {
+    [
+        OsString::from("unmount"),
+        device.mount_point.as_os_str().to_owned(),
+    ]
 }
 
-/// Watch `dir` non-recursively (the real call watches `/Volumes`). Reading a folder is not a
-/// change, so access events do not wake the caller.
-fn watch_dir(dir: &Path) -> Result<DeviceWatch, DevicesError> {
-    let (tx, changes) = unbounded_channel();
+/// Word that the list may have changed: `/Volumes` is watched.
+///
+/// # Errors
+/// [`DevicesError::Watch`] when the watch cannot be set up.
+pub(crate) fn changes() -> Result<Changes, DevicesError> {
+    watch_dir(Path::new("/Volumes"))
+}
+
+/// Watch `dir` non-recursively (`notify`; the real call watches `/Volumes`). Reading a folder is
+/// not a change, so access events do not wake the caller. Dropping the answer stops the watch.
+fn watch_dir(dir: &Path) -> Result<Changes, DevicesError> {
+    let (tx, told) = unbounded_channel();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|event| !event.kind.is_access()) {
             // The receiver is gone when the watch was dropped; nobody is left to tell.
@@ -443,44 +389,11 @@ fn watch_dir(dir: &Path) -> Result<DeviceWatch, DevicesError> {
     watcher
         .watch(dir, RecursiveMode::NonRecursive)
         .map_err(|error| DevicesError::Watch(error.to_string()))?;
-    Ok(DeviceWatch {
-        _watcher: watcher,
-        changes,
-    })
-}
-
-/// The device's top-level folders (folders directly in its root, not starting with a dot), sorted,
-/// for the From device tick list (F10).
-///
-/// # Errors
-/// [`DevicesError::Io`] when the device's root cannot be read.
-pub async fn folders(device: &Device) -> Result<Vec<String>, DevicesError> {
-    let root = device.mount_point.clone();
-    tokio::task::spawn_blocking(move || folders_in(&root))
-        .await
-        .map_err(|error| {
-            DevicesError::Library(sdl_library::LibraryError::Task(error.to_string()))
-        })?
-}
-
-fn folders_in(root: &Path) -> Result<Vec<String>, DevicesError> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(root).map_err(io_err(root))? {
-        let entry = entry.map_err(io_err(root))?;
-        let is_folder = entry.file_type().map_err(io_err(&entry.path()))?.is_dir();
-        if let (true, Ok(name)) = (is_folder, entry.file_name().into_string())
-            && !name.starts_with('.')
-        {
-            names.push(name);
-        }
-    }
-    names.sort();
-    Ok(names)
+    Ok(Changes::new(watcher, told))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;
@@ -784,21 +697,13 @@ mod tests {
         });
         assert!(matches!(
             &error,
-            DevicesError::Diskutil { action: "mount", message }
+            DevicesError::System { tool: "diskutil", action: "mount", message }
                 if message == "Volume on disk4s2 failed to mount"
         ));
         assert_eq!(
             error.to_string(),
             "diskutil mount failed: Volume on disk4s2 failed to mount"
         );
-    }
-
-    #[tokio::test]
-    async fn a_mounted_device_is_not_mounted_again() -> TestResult {
-        let info: VolumeInfo = plist::from_bytes(DISK_IMAGE_PLIST.as_bytes())?;
-        let device = device_of(info, PathBuf::from("/Volumes/SDLTEST"), None);
-        assert_eq!(mount(&device).await?, device);
-        Ok(())
     }
 
     #[tokio::test]
@@ -819,75 +724,33 @@ mod tests {
     }
 
     #[test]
-    fn a_players_folders_are_its_top_level_folders_sorted_without_dot_names_read_off_the_async_task()
-    -> TestResult {
-        let dir = tempfile::tempdir()?;
-        for name in ["Podcasts", "Music", ".Trashes", ".fseventsd"] {
-            std::fs::create_dir(dir.path().join(name))?;
-        }
-        std::fs::write(dir.path().join("readme.txt"), b"x")?;
-        std::fs::create_dir_all(dir.path().join("Music/Deep"))?;
-        let player = Device {
+    fn the_eject_step_runs_diskutil_unmount_with_the_mount_point() {
+        let device = Device {
             name: "SNOWSKY".into(),
-            mount_point: dir.path().to_path_buf(),
+            mount_point: PathBuf::from("/Volumes/SNOWSKY"),
             volume_uuid: None,
             free_bytes: 0,
             size_bytes: None,
             disk_image: false,
             not_mounted: None,
         };
-        let listed = crate::testing::off_the_async_task(|| folders(&player), || {})?;
-        assert_eq!(listed?, ["Music", "Podcasts"]);
-        Ok(())
-    }
-
-    /// Stands in for the `diskutil` listing: every folder in `dir` is a player named after it.
-    fn players_named_by_folders(
-        dir: &Path,
-    ) -> std::future::Ready<Result<Vec<Device>, DevicesError>> {
-        std::future::ready(folders_in(dir).map(|names| {
-            names
-                .into_iter()
-                .map(|name| Device {
-                    mount_point: dir.join(&name),
-                    name,
-                    volume_uuid: None,
-                    free_bytes: 0,
-                    size_bytes: None,
-                    disk_image: false,
-                    not_mounted: None,
-                })
-                .collect()
-        }))
+        assert_eq!(
+            unmount_args(&device),
+            [
+                OsString::from("unmount"),
+                OsString::from("/Volumes/SNOWSKY")
+            ]
+        );
     }
 
     #[tokio::test]
-    async fn the_players_are_one_value_that_holds_the_list_and_changes_when_a_volume_comes_or_goes()
-    -> TestResult {
+    async fn a_watched_folder_says_when_a_volume_comes_or_goes() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let folder = dir.path().to_path_buf();
-        let mut players = watching(dir.path(), move || players_named_by_folders(&folder)).await?;
-        let names = |players: &tokio::sync::watch::Receiver<Arc<[Device]>>| {
-            players
-                .borrow()
-                .iter()
-                .map(|device| device.name.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&players), Vec::<String>::new());
+        let mut changes = watch_dir(dir.path())?;
         std::fs::create_dir(dir.path().join("SNOWSKY"))?;
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            players.wait_for(|list| !list.is_empty()),
-        )
-        .await??;
-        assert_eq!(names(&players), ["SNOWSKY"]);
-        std::fs::remove_dir(dir.path().join("SNOWSKY"))?;
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            players.wait_for(|list| list.is_empty()),
-        )
-        .await??;
+        tokio::time::timeout(Duration::from_secs(10), changes.changed())
+            .await?
+            .ok_or("the watch ended")?;
         Ok(())
     }
 }

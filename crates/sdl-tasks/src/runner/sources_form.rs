@@ -81,11 +81,14 @@ async fn open_sources(ctx: &Ctx) {
     report_keychain(ctx);
 }
 
-/// A Keychain failure is reported here and nowhere else (F4): one notice, and nothing stops.
+/// A secret-store failure is reported here and nowhere else (F4): one notice, and nothing stops.
 pub(crate) fn report_keychain(ctx: &Ctx) {
     if let Some(reason) = ctx.outside.keychain_problem() {
         ctx.notice(&ErrorInfo {
-            message: format!("The Keychain could not keep your sign-in: {reason}"),
+            message: format!(
+                "{} could not keep your sign-in: {reason}",
+                sdl_spotify::SECRET_STORE
+            ),
             advice: "Everything still works; you may be asked to sign in again next time."
                 .to_owned(),
         });

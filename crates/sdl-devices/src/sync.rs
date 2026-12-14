@@ -14,7 +14,7 @@ use sdl_library::{LibraryError, playlists};
 use crate::DevicesError;
 use crate::eject::clean_up;
 use crate::paths::{existing_in_any_format, has_dot_name};
-use crate::volumes::{Presence, presence};
+use crate::players::{Presence, presence};
 
 /// Where a sync goes.
 #[derive(Debug, Clone)]
@@ -447,8 +447,8 @@ mod tests {
     use sdl_core::{DestinationChoice, Device, Place, SongId};
 
     use super::*;
+    use crate::players::Presence;
     use crate::testing::{off_the_async_task, put};
-    use crate::volumes::Presence;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
