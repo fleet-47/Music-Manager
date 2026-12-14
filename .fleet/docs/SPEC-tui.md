@@ -358,7 +358,8 @@ report it; do not substitute another crate or hand-write the capability.
     `plist` and `serde`; kept current by watching `/Volumes` (`notify`). Free space is
     `APFSContainerFree` when present, else `FreeSpace`; size is the volume's total (`TotalSize`,
     else `Size`), which every listed player carries. *Mount* runs `diskutil mount <identifier>`;
-    *eject* runs `diskutil unmount <mount point>`.
+    *eject* runs `diskutil unmount <mount point>`. *Same drive* asks `diskutil info -plist <mount
+    point>` and compares the identity.
   - **Linux**: the `udisks2` crate 0.4 (UDisks2 over D-Bus: no root, no outside tool). The list
     is the objects of `Client::object_manager()` that are block devices with a filesystem and
     that UDisks2 marks as neither a system device nor to be ignored (`HintSystem`,
@@ -367,7 +368,8 @@ report it; do not substitute another crate or hand-write the capability.
     from `rustix::fs::statvfs` on the mount point. Kept current by the object manager's
     `InterfacesAdded` and `InterfacesRemoved` signals and by changes to `MountPoints`. *Mount*
     is `FilesystemProxy::mount` with no options, and the path it returns is the mount point;
-    *eject* is `FilesystemProxy::unmount`. No disk image is listed on Linux. On a machine with no UDisks2 service the list is
+    *eject* is `FilesystemProxy::unmount`. *Same drive* finds the block device whose
+    `MountPoints` holds the mount point and compares the identity. No disk image is listed on Linux. On a machine with no UDisks2 service the list is
     empty and stays empty: such a machine has no players, and a drive mounted there by hand
     can still be a folder destination.
 - **A sync** to a destination is one session. *Plan* (a destination, the songs to send with their
@@ -426,7 +428,8 @@ report it; do not substitute another crate or hand-write the capability.
   and ejects at zero; Eject answers at once; Keep mounted cancels; either answer, or the player
   going, ends the offer. The countdown restarts when the question returns to the top. When
   songs imported from the player are not in the library yet, the question says how many.
-- Clean-up and eject act only when the volume at the mount point is still that player.
+- Clean-up and eject act only when the volume at the mount point is still that player (the
+  seam's *same drive*).
 - **Not:** no two-way merge, never deletes a song, removes nothing from a player but the items
   above, formats nothing, no folder per playlist, no rclone, no DiskArbitration, no `udisksctl`, no
   mount or eject by a raw system call, no players code outside the two adapters, no clean-up or
