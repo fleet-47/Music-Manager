@@ -360,7 +360,8 @@ report it; do not substitute another crate or hand-write the capability.
     else `Size`), which every listed player carries. *Mount* runs `diskutil mount <identifier>`;
     *eject* runs `diskutil unmount <mount point>`. *Same drive* asks `diskutil info -plist <mount
     point>` and compares the identity.
-  - **Linux**: the `udisks2` crate 0.4 (UDisks2 over D-Bus: no root, no outside tool). The list
+  - **Linux**: the `udisks2` crate 0.4 (UDisks2 over D-Bus: no root, no outside tool). It brings
+    `gettext-rs`, a binding to the system's C translation library: accepted, on Linux only. The list
     is the objects of `Client::object_manager()` that are block devices with a filesystem and
     that UDisks2 marks as neither a system device nor to be ignored (`HintSystem`,
     `HintIgnore`). Name is `IdLabel`, identity `IdUUID`, size the block device's `Size`, the
