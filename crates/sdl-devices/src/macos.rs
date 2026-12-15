@@ -367,12 +367,13 @@ fn unmount_args(device: &Device) -> [OsString; 2] {
     ]
 }
 
-/// Word that the list may have changed: `/Volumes` is watched.
+/// Word that the list may have changed: `/Volumes` is watched. The watch is set up at once; the
+/// answer is a future only because the seam's other adapter has to wait for its system.
 ///
 /// # Errors
 /// [`DevicesError::Watch`] when the watch cannot be set up.
-pub(crate) fn changes() -> Result<Changes, DevicesError> {
-    watch_dir(Path::new("/Volumes"))
+pub(crate) fn changes() -> std::future::Ready<Result<Changes, DevicesError>> {
+    std::future::ready(watch_dir(Path::new("/Volumes")))
 }
 
 /// Watch `dir` non-recursively (`notify`; the real call watches `/Volumes`). Reading a folder is

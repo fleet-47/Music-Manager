@@ -3,9 +3,9 @@
 //! [`DestinationSync`]), and import from a player as a source ([`import`]).
 //!
 //! Uses `sdl-library` through its public interface: the converter and playlist writing. Drives are
-//! found, mounted and ejected through one seam with an adapter per system (`diskutil` on macOS);
-//! nothing is formatted, and nothing is deleted except the items a player's clean-up names;
-//! [`eject`] only unmounts.
+//! found, mounted and ejected through one seam with an adapter per system (`diskutil` on macOS,
+//! `UDisks2` on Linux); nothing is formatted, and nothing is deleted except the items a player's
+//! clean-up names; [`eject`] only unmounts.
 //!
 //! Names that start with a dot are never copied, in either direction.
 
@@ -13,12 +13,17 @@ use std::path::PathBuf;
 
 mod eject;
 mod import;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod paths;
 mod players;
 mod sync;
 
+/// The players' adapter for the system `sdl` is compiled for.
+#[cfg(target_os = "linux")]
+use linux as system;
 /// The players' adapter for the system `sdl` is compiled for.
 #[cfg(target_os = "macos")]
 use macos as system;
@@ -33,11 +38,11 @@ pub use sync::{
 /// Errors from the devices crate. Messages are plain words fit for the error popup.
 #[derive(Debug, thiserror::Error)]
 pub enum DevicesError {
-    /// The system's way to the players (`diskutil` on macOS) could not be used or reported
-    /// failure.
+    /// The system's way to the players (`diskutil` on macOS, `UDisks2` on Linux) could not be
+    /// used or reported failure.
     #[error("{tool} {action} failed: {message}")]
     System {
-        /// What was asked, as the owner may know it (`diskutil`).
+        /// What was asked, as the owner may know it (`diskutil`, `UDisks2`).
         tool: &'static str,
         /// What it was asked to do.
         action: &'static str,

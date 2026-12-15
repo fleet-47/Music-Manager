@@ -72,7 +72,7 @@ pub(crate) async fn presence(device: &Device) -> Result<Presence, DevicesError> 
 /// [`DevicesError::Watch`] when the watch cannot be set up; the errors of the first listing.
 pub async fn players() -> Result<watch::Receiver<Arc<[Device]>>, DevicesError> {
     // Watching starts before the first listing, so no change falls between the two.
-    watching(system::changes()?, system::list).await
+    watching(system::changes().await?, system::list).await
 }
 
 /// [`players`] with `changes` as the word of change and `lister` as the listing.

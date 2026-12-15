@@ -47,6 +47,8 @@ tokio-util = "0.7.20"
 which = "8.0.6"
 # Killing a process group (a tool and everything it started) without `unsafe`.
 rustix = { version = "1.1", features = ["process"] }
+# The players' adapter on Linux (F10): UDisks2 over D-Bus.
+udisks2 = "0.4.0"
 serde_json = "1.0.154"
 keyring = "4.2.0"
 notify = "8.2.2"

@@ -18,6 +18,10 @@ tokio = { workspace = true, features = ["fs", "rt", "sync"] }
 notify.workspace = true
 plist.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+udisks2.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tempfile.workspace = true
