@@ -602,8 +602,7 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
         songs_open: get(conn, "songs_open")?.map(|text| songs_open_of_text(&text)),
         eject: get_toml::<DeviceRow>(conn, "eject")?.map(Device::from),
         players: get_toml::<DevicesRow>(conn, "players")?
-            .map(|row| row.devices.into_iter().map(Device::from).collect())
-            .unwrap_or_default(),
+            .map_or_default(|row| row.devices.into_iter().map(Device::from).collect()),
         tools,
         running: Running {
             sync_out: get(conn, "sync_out")?.is_some(),
@@ -611,7 +610,6 @@ pub(crate) fn read(conn: &Connection) -> Result<SessionRead, StoreError> {
             reading_library: get(conn, "reading_library")?.is_some(),
         },
         libraries_found: get_toml::<FoundRow>(conn, "libraries_found")?
-            .map(|row| row.libraries)
-            .unwrap_or_default(),
+            .map_or_default(|row| row.libraries),
     })
 }

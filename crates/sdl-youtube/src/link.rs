@@ -394,7 +394,7 @@ mod tests {
         }
 
         fn commands(&self) -> Vec<Vec<String>> {
-            self.commands.lock().map(|c| c.clone()).unwrap_or_default()
+            self.commands.lock().map_or_default(|c| c.clone())
         }
     }
 

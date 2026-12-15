@@ -98,8 +98,7 @@ impl Input {
     pub fn ticked(&self, key: Key) -> Vec<&str> {
         self.slots
             .get(key)
-            .map(|slot| slot.ticked.iter().map(String::as_str).collect())
-            .unwrap_or_default()
+            .map_or_default(|slot| slot.ticked.iter().map(String::as_str).collect())
     }
 
     /// Whether toggle `key` is on.

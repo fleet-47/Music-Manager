@@ -266,7 +266,7 @@ impl DestinationsPopup {
     pub(super) fn new(state: &State, line: Option<usize>) -> Self {
         let mut input = Input::new();
         let line = line.and_then(|at| state.destinations.lines.get(at));
-        let choice = line.map(|line| line.choice.clone()).unwrap_or_default();
+        let choice = line.map_or_default(|line| line.choice.clone());
         if let Some(line) = line {
             input.set_chosen(DESTINATION, &line.destination.id.0);
             // Opened on a line: Enter starts it as soon as its plan is ready.

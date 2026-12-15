@@ -24,11 +24,7 @@ fn a_sources_card_with_held_songs_still_says_it_is_downloading() -> Test {
     let at = top
         .find(" 4 downloading")
         .ok_or(format!("no verb: {top}"))?;
-    let spinner: String = top[..at]
-        .chars()
-        .last()
-        .map(String::from)
-        .unwrap_or_default();
+    let spinner: String = top[..at].chars().last().map_or_default(String::from);
     assert!(is_spinner(&spinner), "{top}");
     assert!(top.contains("⚑ 143"), "{top}");
     let buffer = draw_coloured(&mut app)?;

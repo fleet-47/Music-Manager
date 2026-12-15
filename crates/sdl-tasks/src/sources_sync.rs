@@ -29,8 +29,7 @@ pub(crate) async fn start(ctx: &Ctx, ticked: &[SourceId], import: Option<ImportC
             let offered = store
                 .state(&library, now_secs())?
                 .sources_form
-                .map(|form| form.lists.to_vec())
-                .unwrap_or_default();
+                .map_or_default(|form| form.lists.to_vec());
             Ok::<_, sdl_store::StoreError>((known, offered))
         })
         .await;

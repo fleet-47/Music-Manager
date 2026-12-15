@@ -154,8 +154,7 @@ impl Place {
     pub fn at(library: &Library, relative: &Path) -> Self {
         let name = relative
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         let stem = if is_audio_file(relative) {
             relative
                 .file_stem()
@@ -165,7 +164,7 @@ impl Place {
         };
         Self {
             root: library.root().to_path_buf(),
-            folders: relative.parent().map(Path::to_path_buf).unwrap_or_default(),
+            folders: relative.parent().map_or_default(Path::to_path_buf),
             stem,
         }
     }

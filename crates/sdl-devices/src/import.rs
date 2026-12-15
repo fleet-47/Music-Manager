@@ -180,8 +180,7 @@ fn list(player: &Device, delivered: &HashSet<String>, files: &[PathBuf]) -> Page
         } else {
             (
                 file.file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|stem| stem.to_string_lossy().into_owned()),
                 Some(UNSORTED.to_owned()),
                 file.parent()
                     .and_then(Path::file_name)

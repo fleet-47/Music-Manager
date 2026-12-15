@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn missing_key_names_path() {
         let err = Config::parse("download_jobs = 2\n", Path::new("/x/config.toml"));
-        let msg = err.err().map(|e| e.to_string()).unwrap_or_default();
+        let msg = err.err().map_or_default(|e| e.to_string());
         assert!(msg.contains("/x/config.toml"), "{msg}");
     }
 

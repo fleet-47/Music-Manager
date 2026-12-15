@@ -234,8 +234,7 @@ fn destinations_hand(
         let name = chosen.map_or_else(String::new, |line| format!(" to {}", line.destination.name));
         let format = chosen
             .and_then(|line| line.choice.format)
-            .map(|format| format!(" · {}", Format::device_label(Some(format))))
-            .unwrap_or_default();
+            .map_or_default(|format| format!(" · {}", Format::device_label(Some(format))));
         let mut hand = vec![Line::styled(
             format!(
                 "{} Copying{name} · {}\u{a0}of\u{a0}{}{format}",
@@ -406,8 +405,7 @@ fn destinations_mark(app: &App, theme: Theme) -> Vec<Span<'static>> {
         let name = app
             .ejecting
             .as_ref()
-            .map(|name| format!(" {name}"))
-            .unwrap_or_default();
+            .map_or_default(|name| format!(" {name}"));
         return vec![Span::styled(format!("⏏ ejecting{name}…"), theme.running())];
     }
     if card.sync_out_running {

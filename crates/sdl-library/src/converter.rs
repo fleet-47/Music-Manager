@@ -521,8 +521,7 @@ mod tests {
         let missing = dir.path().join("gone.opus");
         let message = output_size(&missing, None)
             .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default();
+            .map_or_default(|e| e.to_string());
         assert!(message.contains("gone.opus"), "{message}");
         Ok(())
     }

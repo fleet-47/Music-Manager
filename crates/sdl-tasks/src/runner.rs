@@ -137,8 +137,7 @@ impl Parts {
     pub async fn live(config: Config) -> Result<Self, LiveError> {
         let folder = Config::path()?
             .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
+            .map_or_default(std::path::Path::to_path_buf);
         let store = Store::open(&folder.join("sdl.db"))?;
         let outside = Arc::new(Live::new(&config.client_id));
         let mut parts = Self::new(config, store, outside);

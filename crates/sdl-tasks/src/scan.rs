@@ -23,8 +23,7 @@ pub fn read_tags(path: &Path) -> Option<FileTags> {
         song_id: read.song_id,
         title: read.title.unwrap_or_else(|| {
             path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map_or_default(|stem| stem.to_string_lossy().into_owned())
         }),
         artists: read.artists,
         album: read.album,

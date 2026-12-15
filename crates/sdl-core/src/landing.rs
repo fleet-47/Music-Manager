@@ -143,8 +143,7 @@ mod tests {
         let name = part
             .path()
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         assert!(name.starts_with("Song.opus"), "{name}");
         assert_eq!(
             part.path().extension().and_then(|ext| ext.to_str()),
