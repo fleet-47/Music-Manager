@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v0.0.1
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  create:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: jdx/mise-action@v5
+        with:
+          mise_env: flake
+          cache: false
+      - run: mise run release-create ${{ inputs.tag || github.ref_name }}
+
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: jdx/mise-action@v5
+        with:
+          mise_env: flake
+          cache: false
+      - run: mise run release-build
+      - run: mise run release-package ${{ inputs.tag || github.ref_name }}
+      - run: mise run release-upload ${{ inputs.tag || github.ref_name }}

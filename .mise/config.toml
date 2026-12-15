@@ -22,3 +22,42 @@ description = "Run the sdl TUI: build a music library from Spotify and links, an
 interactive = true
 # cargo builds into $SHIP_ROOT/outputs/cargo/target (the fleet cargo config), not into the repo.
 run = "$SHIP_ROOT/outputs/cargo/target/release/sdl"
+
+[tasks.release-build]
+description = "Build the release binary for this machine's generic CPU baseline"
+# RUSTFLAGS replaces build.rustflags whole, so target-cpu=native is left out; only the lint levels stay.
+env.RUSTFLAGS = "-D warnings -F unsafe_code"
+run = "{{vars.in_flake}}cargo build --release --locked -p sdl"
+
+[tasks.release-package]
+description = "Pack the built sdl binary and its SHA-256 into dist/ for a tag"
+usage = 'arg "<tag>" help="Release tag, such as v0.0.1"'
+run = '''
+set -eu
+target=$({{vars.in_flake}}rustc -vV | sed -n 's/^host: //p')
+dir=$({{vars.in_flake}}cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+name="sdl-${usage_tag?}-$target.tar.gz"
+mkdir -p dist
+tar -czf "dist/$name" -C "$dir/release" sdl
+(cd dist && shasum -a 256 "$name" > "$name.sha256")
+'''
+
+[tasks.release-create]
+description = "Create the GitHub release for a tag when there is none"
+usage = 'arg "<tag>" help="Release tag, such as v0.0.1"'
+run = '''
+gh release view "${usage_tag?}" > /dev/null 2>&1 || gh release create "${usage_tag?}" --generate-notes --notes 'The macOS binary is not notarized. To allow it to run: xattr -d com.apple.quarantine sdl'
+'''
+
+[tasks.release-upload]
+description = "Upload what is in dist/ to a tag's release, replacing files of the same name"
+usage = 'arg "<tag>" help="Release tag, such as v0.0.1"'
+run = 'gh release upload "${usage_tag?}" dist/* --clobber'
+
+[tasks.release-tag]
+description = "Set the tag v<version> on main and push it"
+usage = 'arg "<version>" help="Version without the v, such as 0.0.1"'
+run = [
+  'jj tag set "v${usage_version?}" -r main',
+  'jj git push --tag "v${usage_version?}"',
+]
