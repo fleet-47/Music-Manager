@@ -1,8 +1,10 @@
 # The repo's own copy of the Fleet cargo standard (fleet-47/Gen.v2), so a clone builds and
 # gates the same way without the machine's global cargo config. Copied 2026-11-23 from
 # ~/.config/cargo/config.toml; keep the two the same.
-# Left out because they name one machine's folders: build.target-dir, install.root, and the
-# linker and SDK rustflags. On the owner's Mac the global config still supplies them.
+# Left out because they name one machine: build.target-dir, install.root, the linker and SDK
+# rustflags, and `-C target-cpu=native` (a build for the CPU it is built on; a clone, CI and a
+# release build are for any CPU of the target). On the owner's Mac the global config still
+# supplies them: cargo joins build.rustflags from both files.
 
 [env]
 # Relative to the folder that holds .cargo/ (the repo root).
@@ -20,7 +22,6 @@ lint = "clippy --workspace --all-targets --all-features --locked"
 [build]
 incremental = false
 rustflags = [
-  "-C", "target-cpu=native",
   # Lint levels: Gen.v2's _clippy-flags.nix. clippy.toml cannot hold them (it configures
   # lints, it does not set levels). Dependencies from registries are not affected: cargo
   # caps their lints.
