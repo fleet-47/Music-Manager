@@ -714,7 +714,7 @@ libraries, `color-eyre` in the binary.
   `rust-src`, `rustc`, `rustfmt`.
 - `devShells.default`: the toolchain and nothing else (`mkShellNoCC`). The machine's own linker
   links, so what is built runs without Nix.
-- `devShells.nixos`: the toolchain and Nix's C compiler (`mkShell`), for a machine with no
+- `devShells.nixos`: the toolchain, mise and Nix's C compiler (`mkShell`), for a machine with no
   linker of its own.
 - `packages.default`: `sdl`, built with `crane` on that toolchain (`overrideToolchain`,
   `buildDepsOnly`, then `buildPackage`), for its target's generic baseline (the same
