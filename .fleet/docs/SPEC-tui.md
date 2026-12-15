@@ -682,8 +682,9 @@ libraries, `color-eyre` in the binary.
 - **Where the toolchain comes from** is one value, `[vars] in_flake`, put before every `cargo`
   and `nix`-shell command of a task (`{{vars.in_flake}}cargo …`). It is empty in
   `.mise/config.toml`, so a task uses the toolchain already on the machine. The mise environment
-  `flake` (`.mise/config.flake.toml`) sets it to `nix develop --command `, and the environment
-  `nixos` (`.mise/config.nixos.toml`) to `nix develop .#nixos --command `. No task looks at
+  `flake` (`.mise/config.flake.toml`) sets it to `nix develop --no-write-lock-file --command `,
+  and the environment `nixos` (`.mise/config.nixos.toml`) to `nix develop .#nixos
+  --no-write-lock-file --command `. No task looks at
   which machine it is on.
 - **Tasks:**
   - `tui`: runs `$SHIP_ROOT/outputs/cargo/target/release/sdl` with the tools on `PATH`.
@@ -701,17 +702,17 @@ libraries, `color-eyre` in the binary.
   - `release-upload`: uploads what is in `dist/` to the tag's release (`gh release upload`,
     replacing a file of the same name).
   - `release-tag <version>`: sets the tag `v<version>` on `main` and pushes it.
-  - `lock-update`: `nix flake update`. `lock-push`: when `flake.lock` changed, commits it alone
-    and pushes it to `main`.
 - **Not:** no task that detects CI or the system, no command of a task repeated in a workflow
   file, no pinned tool versions.
 
 ## Flake (`flake.nix`)
 - Inputs, and no others: `nixpkgs` (`nixpkgs-unstable`), `fenix` (following `nixpkgs`), `crane`.
-  Systems: `aarch64-darwin`, `x86_64-linux`. `flake.lock` is committed.
-- **The toolchain** is Gen.v2's (`Jefferies/nix/rust-toolchain.nix` there):
-  `fenix.packages.<system>.stable.withComponents` with `cargo`, `clippy`, `llvm-tools-preview`,
-  `rust-src`, `rustc`, `rustfmt`.
+  Systems: `aarch64-darwin`, `x86_64-linux`.
+- **Nothing is locked.** There is no `flake.lock` in the repo (`.gitignore` names it), so every
+  run takes the newest of each input and the toolchain floats with fenix's updates.
+- **The toolchain** is fenix nightly: `fenix.packages.<system>.complete.withComponents` (every component from one nightly) with
+  `cargo`, `clippy`, `llvm-tools-preview`, `rust-src`, `rustc`, `rustfmt` (Gen.v2's component
+  list, `Jefferies/nix/rust-toolchain.nix` there).
 - `devShells.default`: the toolchain and nothing else (`mkShellNoCC`). The machine's own linker
   links, so what is built runs without Nix.
 - `devShells.nixos`: the toolchain, mise and Nix's C compiler (`mkShell`), for a machine with no
@@ -733,10 +734,7 @@ libraries, `color-eyre` in the binary.
   (`x86_64-unknown-linux-gnu`): `mise run release-build`, `mise run release-package`,
   `mise run release-upload`. mise's cache is off in this workflow (`cache: false`, as
   `mise-action` advises for releases).
-- **`lock.yml`**, once a week and by hand, on `ubuntu-24.04`: `mise run lock-update`,
-  `mise run gate`, `mise run lock-push`. A gate that fails ends the job, so the lock is not
-  pushed.
-- The release and lock workflows ask for `contents: write` on GitHub's own per-run token. No
+- The release workflow asks for `contents: write` on GitHub's own per-run token. No
   stored secret is used anywhere.
 - **Not:** no command in a workflow file other than `mise run`, no build cache, no other
   action, no secret, no notarizing, no publishing to crates.io, no ARM Linux or Intel macOS

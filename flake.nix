@@ -24,10 +24,10 @@
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
 
-      # Gen.v2's toolchain (Jefferies/nix/rust-toolchain.nix there).
+      # fenix nightly (the complete profile: every component from one date), with Gen.v2's components (Jefferies/nix/rust-toolchain.nix there).
       toolchainFor =
         system:
-        fenix.packages.${system}.stable.withComponents [
+        fenix.packages.${system}.complete.withComponents [
           "cargo"
           "clippy"
           "llvm-tools-preview"

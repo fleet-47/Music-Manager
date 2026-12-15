@@ -1,3 +1,4 @@
 # The mise environment `flake` (MISE_ENV=flake): tasks take their toolchain from the repo's flake.
+# Nothing is locked: no lock file is written, so each run takes the newest toolchain.
 [vars]
-in_flake = "nix develop --command "
+in_flake = "nix develop --no-write-lock-file --command "
