@@ -5,6 +5,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# Lists disk images as players, for testing (spec F10). Off in a release build.
+disk-images = []
+
 [dependencies]
 sdl-core.workspace = true
 sdl-library.workspace = true

@@ -139,13 +139,22 @@ async fn info_of(target: &OsStr) -> Result<Option<VolumeInfo>, DevicesError> {
     })
 }
 
-/// The device mounted at `mount_point`, or `None` when it is not external or removable (or
-/// `diskutil` does not know it as a volume).
+/// Whether this build lists disk images (F10): only one made with the `disk-images` feature.
+const DISK_IMAGES: bool = cfg!(feature = "disk-images");
+
+/// Whether the volume `info` describes is a player: external or removable, and not a disk image
+/// unless `disk_images` says this build lists them.
+fn is_player(info: &VolumeInfo, disk_images: bool) -> bool {
+    info.removable_media_or_external_device && (disk_images || !info.is_disk_image())
+}
+
+/// The device mounted at `mount_point`, or `None` when it is not a player ([`is_player`]) or
+/// `diskutil` does not know it as a volume.
 async fn device_at(mount_point: &Path) -> Result<Option<Device>, DevicesError> {
     let Some(info) = info_of(mount_point.as_os_str()).await? else {
         return Ok(None);
     };
-    if !info.removable_media_or_external_device {
+    if !is_player(&info, DISK_IMAGES) {
         return Ok(None);
     }
     Ok(Some(device_of(info, mount_point.to_path_buf(), None)))
@@ -303,7 +312,7 @@ fn unmounted_device(id: &str, info: VolumeInfo) -> Option<Device> {
         .filesystem_type
         .as_ref()
         .is_some_and(|kind| !kind.is_empty());
-    if mounted || !has_file_system || !info.removable_media_or_external_device {
+    if mounted || !has_file_system || !is_player(&info, DISK_IMAGES) {
         return None;
     }
     let mut device = device_of(info, PathBuf::new(), Some(id.to_owned()));
@@ -491,6 +500,29 @@ mod tests {
         assert_eq!(image.free_space, Some(41_280_000));
         let internal: VolumeInfo = plist::from_bytes(INTERNAL_PLIST.as_bytes())?;
         assert!(!internal.is_disk_image());
+        Ok(())
+    }
+
+    #[test]
+    fn a_disk_image_is_a_player_only_in_a_build_with_disk_images() -> TestResult {
+        let image = || plist::from_bytes::<VolumeInfo>(DISK_IMAGE_PLIST.as_bytes());
+        assert!(is_player(&image()?, true));
+        assert!(!is_player(&image()?, false));
+        // A drive is a player in every build.
+        let drive: VolumeInfo = plist::from_bytes(
+            br#"<plist version="1.0"><dict>
+	<key>BusProtocol</key><string>USB</string>
+	<key>MountPoint</key><string>/Volumes/SNOWSKY</string>
+	<key>RemovableMediaOrExternalDevice</key><true/>
+	<key>VolumeName</key><string>SNOWSKY</string>
+</dict></plist>"#,
+        )?;
+        assert!(is_player(&drive, true));
+        assert!(is_player(&drive, false));
+        // The internal disk is one in none.
+        let internal: VolumeInfo = plist::from_bytes(INTERNAL_PLIST.as_bytes())?;
+        assert!(!is_player(&internal, true));
+        assert!(!is_player(&internal, false));
         Ok(())
     }
 
