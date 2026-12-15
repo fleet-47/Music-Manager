@@ -36,7 +36,7 @@ SD card. Build spec: `.fleet/docs/SPEC-tui.md`.
 - yt-dlp's JavaScript engine stays `deno` (ruled 2026-11-20). Reason: yt-dlp runs YouTube's script in it with no file system or network access; QuickJS is 1.4 MB against 82 MB but has no such restriction, and Bun is larger and deprecated by yt-dlp (yt-dlp wiki, EJS page).
 - Fidelity before uniformity (ruled 2026-11-21): nothing is re-encoded on the way into the library. A song with no Opus stream on YouTube Music is kept as served (usually M4A).
 - A cover that cannot be downloaded does not fail the song (ruled 2026-11-21); the last-run line counts songs without a cover.
-- Mounted disk images are listed as devices, labelled "(disk image)" (ruled 2026-11-21).
+- Mounted disk images are listed as devices, labelled "(disk image)" (ruled 2026-11-21). Changed 2026-12-15: a disk image is for testing only. It is listed only in a build made with the cargo feature `disk-images`, off by default; the gate turns it on, and a release build lists none. Linux lists none in any build.
 - A Spotify rate limit is recorded as "stopped" with the wait shown (ruled 2026-11-21).
 - ffmpeg stays an outside tool and is not compiled in (confirmed 2026-11-21).
 - How `sdl` is installed and started (a global command, tools in mise's global config) is decided after the full live run, which is the final gate before a release build (ruled 2026-11-21).

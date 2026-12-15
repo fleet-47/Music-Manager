@@ -353,6 +353,10 @@ report it; do not substitute another crate or hand-write the capability.
   size, and "(disk image)" when it is one. Behind the value is one seam (*list*, *mount*, *eject*,
   and word that the list may have changed) with an adapter per system, chosen when `sdl` is
   compiled; nothing outside `sdl-devices` knows which one runs.
+  A disk image is for testing: it is a player only in a build made with the cargo feature
+  `disk-images` (`sdl`, `sdl-tasks` and `sdl-devices` each have it, passed down), which is off
+  by default. The gate's `--all-features` turns it on; a release build and `mise run tui` list
+  no disk image.
   - **macOS**: found with `diskutil info -plist` on every entry of `/Volumes` and `diskutil list
     -plist external` for the not-mounted (EFI and the like left out), through H1, parsed with
     `plist` and `serde`; kept current by watching `/Volumes` (`notify`). Free space is
