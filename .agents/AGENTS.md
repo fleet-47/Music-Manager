@@ -22,6 +22,7 @@ SD card. Build spec: `.fleet/docs/SPEC-tui.md`.
 - Redraw (ruled 2026-11-20) is event-driven: nothing is drawn while nothing changes, progress updates on progress events, and a timer runs only while an animation, a running task's spinner or the eject countdown is on screen. No fixed polling tick.
 - Interaction (ruled 2026-11-20): animation and reactive components are wanted, modelled on Charm's suite. Mouse input is allowed as a second way to do what the keyboard already does; every action stays reachable by keyboard.
 - Toolchain (ruled 2026-11-20): fenix nightly is acceptable if a chosen dependency needs it.
+- Local toolchain (ruled 2026-12-15): on Yazid's Mac the repo is built and gated with fenix nightly, the `toolchain` entry of the Nix profile (the `cargo` on `PATH`), kept current with `nix profile upgrade`. This replaces the fenix stable store path used until then.
 - `charmed_rust` licence (Yazid's reading, 2026-11-20): the rider withholds rights from OpenAI and Anthropic as companies; it does not stop Yazid, or an agent working for Yazid, from using the crates.
 - Uncertain matches are held, never guessed (ruled 2026-11-20): a song with no confident YouTube Music match is not downloaded. It waits in a review list where Yazid sees the possible matches and picks one, or chooses to use the link's own audio when the song came from a link.
 - Library layout (ruled 2026-11-20): `<music_root>/<Artist>/<Album>/<Title>`, one file per song. This replaces the per-source and per-list folders.

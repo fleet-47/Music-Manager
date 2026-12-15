@@ -174,9 +174,9 @@ are read correctly from the library's Opus files. The faults are in Disco:
   Keychain.
 
 ## Working on this repo
-- Toolchain: fenix stable at
-  `/nix/store/hpkyhn8x0bjzr735qf5nh2xwng5wqdrp-rust-stable-2026-10-15/bin` (not on `PATH`). No
-  nix commands without approval. Tests need `mise x --` (real ffmpeg).
+- Toolchain: fenix nightly from the Nix profile, the `cargo` on `PATH` (ruled 2026-12-15). Nix
+  commands may be run in this repo. The gate is `mise run gate`; tests need mise's tools (real
+  ffmpeg).
 - Never type lint flags on a cargo command; the gate is `cargo lint`.
 - Run the workspace tests under a time limit (they take about a minute): a hung test otherwise
   waits for ever.
