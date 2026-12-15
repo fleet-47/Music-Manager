@@ -1,0 +1,3 @@
+# The mise environment `flake` (MISE_ENV=flake): tasks take their toolchain from the repo's flake.
+[vars]
+in_flake = "nix develop --command "

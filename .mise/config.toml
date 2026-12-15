@@ -3,6 +3,20 @@
 deno = "latest"   # JS runtime yt-dlp needs for YouTube
 yt-dlp = "latest"
 
+# Where the toolchain comes from: put before every cargo command of a task. Empty here, so a task
+# uses the toolchain already on the machine (or the one of the `nix develop` shell it is run in).
+# The environments `flake` and `nixos` (config.flake.toml, config.nixos.toml) set it.
+[vars]
+in_flake = ""
+
+[tasks.gate]
+description = "The gate: format check, lint, and the workspace tests"
+run = [
+  "{{vars.in_flake}}cargo fmt --all --check",
+  "{{vars.in_flake}}cargo lint",
+  "{{vars.in_flake}}cargo test --workspace --all-targets --all-features --locked",
+]
+
 [tasks.tui]
 description = "Run the sdl TUI: build a music library from Spotify and links, and sync it to players"
 interactive = true

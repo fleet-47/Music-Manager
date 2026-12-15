@@ -1,0 +1,4 @@
+# The mise environment `nixos` (MISE_ENV=nixos): tasks take their toolchain, and Nix's C
+# compiler, from the repo's flake.
+[vars]
+in_flake = "nix develop .#nixos --command "
