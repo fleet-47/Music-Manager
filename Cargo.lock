@@ -3927,7 +3927,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdl"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "catppuccin",
  "chrono",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "directories",
  "futures",
@@ -3967,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-devices"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "notify",
@@ -3983,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-form"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "crossterm",
  "nucleo-matcher",
@@ -3997,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-library"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "lofty",
  "musicbrainz_rs",
@@ -4010,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-spotify"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "httpdate",
@@ -4026,7 +4026,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-store"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rusqlite",
  "rusqlite_migration",
@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-tasks"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "sdl-core",
@@ -4057,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "sdl-youtube"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "innertube-rs",
